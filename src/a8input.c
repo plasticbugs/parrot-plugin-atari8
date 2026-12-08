@@ -1,0 +1,305 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// a8input.c: the console's controllers, USB pads and a USB keyboard as the
+// Atari's joysticks, console keys and keyboard.
+//
+// Joysticks: the console's controller 1 and USB pad 1 are joystick 1,
+// controller 2 and pad 2 joystick 2. Either fire button is the fire button
+// (on a 5200 the right one is the second button).
+//
+// The keypad, on either controller:
+//   1 START   2 SELECT   3 OPTION   4 RESET (held half a second)
+//   5 SPACE   6 RETURN   7 ESC      8 Y      9 N
+//   * 0 #     the 1, 2 and 3 keys
+// On a 5200 the keypad is the 5200's (they're laid out the same), and
+// controller 2's 1, 2 and 3 are START, PAUSE and RESET (the USB pad's + and
+// -, and the keyboard's F4, P and F5, are too).
+//
+// A USB pad: the d-pad or left stick and the bottom or right face button
+// are the joystick; + START, - SELECT, top button OPTION, left button
+// SPACE (a 5200's second button), L ESC, R RETURN. (Select and Start held
+// for 2 seconds go back to the menu: the SDK's.)
+//
+// A USB keyboard is the Atari's, by what's printed on the keys (a US
+// layout): Shift and Control as the Atari's, the arrows as Control and
+// - = + *, Backspace DELETE, Caps Lock CAPS, ` the Atari key (inverse).
+// F2 OPTION, F3 SELECT, F4 START, F5 RESET (Shift F5: power off and on),
+// F6 HELP, F7 or Pause BREAK, as in atari800.
+//
+// The Atari reads one key at a time. Keys typed faster than the Atari takes
+// them wait their turn, each held for at least three frames with a frame
+// of no key between, so a fast typist doesn't lose letters.
+#include "a8input.h"
+#include <string.h>
+#include "config.h"
+#include "akey.h"
+#include "a8plat.h"
+#include "cvinput.h"
+#include "cvusb.h"
+
+// ---- the keyboard's queue ------------------------------------------------------
+#define KQ 16
+typedef struct {
+    int code;                   // AKEY_*
+    uint8_t usage;              // the USB key that typed it
+    bool down;                  // still held
+} kq_t;
+static kq_t queue[KQ];
+static int queued;
+static kq_t now = {AKEY_NONE, 0, false};
+static int now_frames, gap;
+static uint8_t mods;            // CVKEY_* held
+static bool typed;
+// the console keys and others held on the keyboard
+static bool kb_start, kb_select, kb_option, kb_help, kb_break, kb_reset;
+
+bool a8in_typed(void) { return typed; }
+
+// a US keyboard's characters as Atari keys
+static int ascii_key(char c) {
+    if (c >= 'a' && c <= 'z') {
+        static const uint8_t L[26] = {AKEY_a, AKEY_b, AKEY_c, AKEY_d, AKEY_e, AKEY_f, AKEY_g, AKEY_h, AKEY_i,
+                                      AKEY_j, AKEY_k, AKEY_l, AKEY_m, AKEY_n, AKEY_o, AKEY_p, AKEY_q, AKEY_r,
+                                      AKEY_s, AKEY_t, AKEY_u, AKEY_v, AKEY_w, AKEY_x, AKEY_y, AKEY_z};
+        return L[c - 'a'];
+    }
+    if (c >= 'A' && c <= 'Z') return AKEY_SHFT | ascii_key((char)(c - 'A' + 'a'));
+    switch (c) {
+    case '0': return AKEY_0;
+    case '1': return AKEY_1;
+    case '2': return AKEY_2;
+    case '3': return AKEY_3;
+    case '4': return AKEY_4;
+    case '5': return AKEY_5;
+    case '6': return AKEY_6;
+    case '7': return AKEY_7;
+    case '8': return AKEY_8;
+    case '9': return AKEY_9;
+    case ' ': return AKEY_SPACE;
+    case '!': return AKEY_EXCLAMATION;
+    case '"': return AKEY_DBLQUOTE;
+    case '#': return AKEY_HASH;
+    case '$': return AKEY_DOLLAR;
+    case '%': return AKEY_PERCENT;
+    case '&': return AKEY_AMPERSAND;
+    case '\'': return AKEY_QUOTE;
+    case '@': return AKEY_AT;
+    case '(': return AKEY_PARENLEFT;
+    case ')': return AKEY_PARENRIGHT;
+    case '<': return AKEY_LESS;
+    case '>': return AKEY_GREATER;
+    case '=': return AKEY_EQUAL;
+    case '?': return AKEY_QUESTION;
+    case '-': return AKEY_MINUS;
+    case '+': return AKEY_PLUS;
+    case '*': return AKEY_ASTERISK;
+    case '/': return AKEY_SLASH;
+    case ':': return AKEY_COLON;
+    case ';': return AKEY_SEMICOLON;
+    case ',': return AKEY_COMMA;
+    case '.': return AKEY_FULLSTOP;
+    case '_': return AKEY_UNDERSCORE;
+    case '[': return AKEY_BRACKETLEFT;
+    case ']': return AKEY_BRACKETRIGHT;
+    case '^': return AKEY_CIRCUMFLEX;
+    case '\\': return AKEY_BACKSLASH;
+    case '|': return AKEY_BAR;
+    case '`': case '~': return AKEY_ATARI;
+    default: return AKEY_NONE;
+    }
+}
+
+// a key that types: its Atari code, or AKEY_NONE
+static int usb_key(const cvkey_t *k) {
+    const bool ctrl = k->mods & CVKEY_CTRL, shift = k->mods & CVKEY_SHIFT;
+    switch (k->usage) {
+    case 0x28: case 0x58: return AKEY_RETURN;                   // Enter, keypad Enter
+    case 0x29: return AKEY_ESCAPE;
+    case 0x2A: return shift ? AKEY_DELETE_LINE : AKEY_BACKSPACE;
+    case 0x2B: return shift ? AKEY_SETTAB : ctrl ? AKEY_CLRTAB : AKEY_TAB;
+    case 0x39: return AKEY_CAPSTOGGLE;
+    case 0x49: return shift ? AKEY_INSERT_LINE : AKEY_INSERT_CHAR;
+    case 0x4A: return AKEY_CLEAR;                               // Home
+    case 0x4C: return shift ? AKEY_DELETE_LINE : AKEY_DELETE_CHAR;
+    case 0x4F: return AKEY_RIGHT;
+    case 0x50: return AKEY_LEFT;
+    case 0x51: return AKEY_DOWN;
+    case 0x52: return AKEY_UP;
+    default: break;
+    }
+    int code;
+    if (k->usage >= 0x04 && k->usage <= 0x1D) {                 // letters: Shift and Control as the Atari's
+        code = ascii_key((char)('a' + k->usage - 0x04));
+        if (shift) code |= AKEY_SHFT;
+    } else if (k->usage >= 0x1E && k->usage <= 0x27 && (ctrl || !shift)) {   // digits (Shift: the US symbols)
+        code = ascii_key(k->usage == 0x27 ? '0' : (char)('1' + k->usage - 0x1E));
+    } else {
+        code = ascii_key(k->ascii);
+    }
+    if (code == AKEY_NONE) return code;
+    if (ctrl) code |= AKEY_CTRL;
+    return code;
+}
+
+// a 5200's keypad from the keyboard: digits, * and #, START P(ause) and RESET
+static int key_5200(const cvkey_t *k) {
+    if (k->usage >= 0x1E && k->usage <= 0x27 && !(k->mods & CVKEY_SHIFT)) {
+        static const uint8_t D[10] = {AKEY_5200_1, AKEY_5200_2, AKEY_5200_3, AKEY_5200_4, AKEY_5200_5,
+                                      AKEY_5200_6, AKEY_5200_7, AKEY_5200_8, AKEY_5200_9, AKEY_5200_0};
+        return D[k->usage - 0x1E];
+    }
+    if (k->ascii == '*') return AKEY_5200_ASTERISK;
+    if (k->ascii == '#') return AKEY_5200_HASH;
+    if (k->ascii == 'p' || k->ascii == 'P') return AKEY_5200_PAUSE;
+    if (k->usage == 0x28) return AKEY_5200_START;
+    return AKEY_NONE;
+}
+
+void a8in_key(const cvkey_t *k) {
+    mods = k->mods;
+    typed = true;
+    const bool down = k->down;
+    switch (k->usage) {                                          // keys that are held, not typed
+    case 0x3B: kb_option = down; return;                         // F2
+    case 0x3C: kb_select = down; return;                         // F3
+    case 0x3D: kb_start = down; return;                          // F4
+    case 0x3E:                                                   // F5
+        if (down) {
+            if (k->mods & CVKEY_SHIFT) a8_coldstart();
+            else kb_reset = true;
+        }
+        return;
+    case 0x3F: kb_help = down; return;                           // F6
+    case 0x40: case 0x48: kb_break = down; return;               // F7, Pause
+    default: break;
+    }
+    if (!down) {
+        if (now.usage == k->usage) now.down = false;
+        for (int i = 0; i < queued; i++)
+            if (queue[i].usage == k->usage) queue[i].down = false;
+        return;
+    }
+    const int code = a8_machine() == A8_MACHINE_5200 ? key_5200(k) : usb_key(k);
+    if (code == AKEY_NONE || queued == KQ) return;
+    queue[queued++] = (kq_t){code, k->usage, true};
+}
+
+// the key the keyboard holds this frame
+static int keyboard_frame(void) {
+    if (now.code != AKEY_NONE) {
+        if (++now_frames >= 3 && !now.down) {
+            now.code = AKEY_NONE;
+            gap = 1;
+        }
+    }
+    if (now.code == AKEY_NONE) {
+        if (gap > 0) {
+            gap--;
+        } else if (queued) {
+            now = queue[0];
+            memmove(queue, queue + 1, (size_t)--queued * sizeof queue[0]);
+            now_frames = 0;
+        }
+    }
+    return now.code;
+}
+
+// ---- the controllers --------------------------------------------------------------
+static uint8_t stick_of(uint8_t joy) {     // the console's N E S W, low = pressed
+    return (uint8_t)((joy & 1 ? 0 : A8_UP) | (joy & 2 ? 0 : A8_RIGHT) | (joy & 4 ? 0 : A8_DOWN) |
+                     (joy & 8 ? 0 : A8_LEFT));
+}
+
+static int reset_frames;
+
+void a8in_frame(const uint8_t joy[2], const uint8_t fire[2], const uint8_t key[2]) {
+    const bool is5200 = a8_machine() == A8_MACHINE_5200;
+    a8_input_t in;
+    memset(&in, 0, sizeof in);
+    int pad_key = -1;           // a key from the controllers (keypad, pad buttons)
+    bool second = false;        // a 5200's second button
+    bool pause = false;
+    for (int n = 0; n < 2; n++) {
+        in.stick[n] = stick_of(joy[n]);
+        in.trig[n] = (fire[n] & 1) == 0 || (!is5200 && (fire[n] & 2) == 0);
+        if (is5200 && n == 0 && (fire[n] & 2) == 0) second = true;
+        const int k = cvin_decode_key(key[n]);
+        if (k < 0 || pad_key >= 0) continue;
+        if (is5200 && n == 1 && k >= 1 && k <= 3) {      // controller 2's 1 2 3: START PAUSE RESET
+            static const uint8_t SPR[3] = {AKEY_5200_START, AKEY_5200_PAUSE, AKEY_5200_RESET};
+            pad_key = SPR[k - 1];
+            continue;
+        }
+        if (is5200) {
+            static const uint8_t K[12] = {AKEY_5200_0, AKEY_5200_1, AKEY_5200_2, AKEY_5200_3,
+                                          AKEY_5200_4, AKEY_5200_5, AKEY_5200_6, AKEY_5200_7,
+                                          AKEY_5200_8, AKEY_5200_9, AKEY_5200_ASTERISK, AKEY_5200_HASH};
+            pad_key = K[k];
+            continue;
+        }
+        switch (k) {
+        case 1: in.start = 1; break;
+        case 2: in.select = 1; break;
+        case 3: in.option = 1; break;
+        case 4: pad_key = -2; break;                    // RESET, held
+        case 5: pad_key = AKEY_SPACE; break;
+        case 6: pad_key = AKEY_RETURN; break;
+        case 7: pad_key = AKEY_ESCAPE; break;
+        case 8: pad_key = AKEY_y; break;
+        case 9: pad_key = AKEY_n; break;
+        case CVIN_STAR: pad_key = AKEY_1; break;
+        case 0: pad_key = AKEY_2; break;
+        case CVIN_HASH: pad_key = AKEY_3; break;
+        }
+    }
+#if CVUSB_PADS
+    for (int n = 0; n < CVUSB_PAD_MAX; n++) {
+        gamepad_t p;
+        if (!cvusb_pad(n, &p)) continue;
+        const uint32_t d = cvusb_pad_dirs(&p), b = p.buttons;
+        in.stick[n] |= (uint8_t)((d & GP_UP ? A8_UP : 0) | (d & GP_DOWN ? A8_DOWN : 0) |
+                                 (d & GP_LEFT ? A8_LEFT : 0) | (d & GP_RIGHT ? A8_RIGHT : 0));
+        if (b & (GP_SOUTH | GP_EAST)) in.trig[n] = 1;
+        if (is5200) {
+            if (n == 0 && (b & GP_WEST)) second = true;
+            if (b & GP_PLUS) pad_key = AKEY_5200_START;
+            if (b & GP_MINUS) pause = true;
+            if (b & GP_NORTH) pad_key = AKEY_5200_ASTERISK;
+            continue;
+        }
+        if (b & GP_PLUS) in.start = 1;
+        if (b & GP_MINUS) in.select = 1;
+        if (b & GP_NORTH) in.option = 1;
+        if (pad_key == -1) {
+            if (b & GP_WEST) pad_key = AKEY_SPACE;
+            else if (b & GP_L) pad_key = AKEY_ESCAPE;
+            else if (b & GP_R) pad_key = AKEY_RETURN;
+        }
+    }
+#endif
+    // RESET: keypad 4 held half a second, or F5
+    if (pad_key == -2) {
+        if (++reset_frames == 30) a8_warmstart();
+        pad_key = -1;
+    } else {
+        reset_frames = 0;
+    }
+    if (kb_reset) {
+        kb_reset = false;
+        a8_warmstart();
+    }
+    if (kb_start && is5200) pad_key = AKEY_5200_START;
+    else if (kb_start) in.start = 1;
+    if (kb_select) in.select = 1;
+    if (kb_option) in.option = 1;
+    in.brk = kb_break;
+    const int kb = keyboard_frame();
+    in.key = kb != AKEY_NONE ? kb : kb_help ? AKEY_HELP : pad_key >= 0 ? pad_key : AKEY_NONE;
+    if (pause) in.key = AKEY_5200_PAUSE;
+    if (is5200) {
+        in.shift = second;
+    } else {
+        in.shift = (mods & CVKEY_SHIFT) != 0;
+        in.ctrl = (mods & CVKEY_CTRL) != 0;
+    }
+    a8_input = in;
+}

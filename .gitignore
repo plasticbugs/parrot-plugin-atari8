@@ -1,0 +1,15 @@
+build/
+build-*/
+.DS_Store
+__pycache__/
+.claude/settings.local.json
+CLAUDE.local.md
+out/
+shots/
+*.CVP
+*.atr
+*.xex
+*.car
+*.a52
+*.ROM
+*.rom
