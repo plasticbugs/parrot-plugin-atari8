@@ -14,7 +14,9 @@
 # own CMake functions are in sdk/firmware/revc/sdk/cvplugin.cmake:
 # cvkernel_use, cvframes_use, cvcart_features (the USB features, the PSRAM
 # and the card: docs/features.md), cvcart_plugin; and by hand cvsd_use,
-# cvpsram_use, cvpad_use.
+# cvpsram_use, cvpad_use. Both USB ways build the USB code at -Os
+# (CVUSB_OPTIMIZE); ${CVPAD_SOURCES} names the pad files, for a plugin that
+# sets their flags itself instead of listing them.
 #
 # The pico-sdk: -DPICO_SDK_PATH=dir, or the environment's PICO_SDK_PATH, or
 # -DPICO_SDK_FETCH_FROM_GIT=ON (version 2.1.1).

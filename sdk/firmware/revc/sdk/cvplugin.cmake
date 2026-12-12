@@ -45,13 +45,15 @@
 #                 [BY "Parrot Cart"] [HOME /NES] [OPENS .nes ...] [USES usb-host standalone ...]
 #                 [NEEDS /ARCADE/dkong.zip ...]
 #                 [ICON icon.txt] [FILE_ICON icon.txt] [FILE NESINFO.CVP] [HEAP]
-#                 [README README.md] [CLOCK 200])
+#                 [README README.md] [CLOCK 200] [ROOM 77824])
 #
 # USES: what the plugin uses (usb-host, usb-device, psram; cvcart_features
 # adds these), and standalone: the plugin opens files (OPENS) but can also
 # start with none, an empty page or a demo of its own. The menu lists it
 # with the plugins that open no files, which always start on their own.
-# Without it, a plugin with OPENS starts only with one of its files.
+# Without it, a plugin with OPENS starts only with one of its files. And
+# dips: an arcade plugin with a settings page (lib/dips), whose settings
+# file the menu makes beside the first NEEDS file (firmware 1.14 and later).
 #
 # NEEDS: files the plugin needs to start (an arcade game's ROMs, a BIOS), up
 # to 4, each by the path it has by default: /ARCADE/dkong.zip. From firmware
@@ -73,6 +75,11 @@
 # are built for it (cvclock.h), the card's SPI keeps its 25 MHz, the PSRAM
 # runs at 100 MHz, and the menu is at 150 MHz again after it. Without CLOCK,
 # or with CLOCK 150, nothing changes: the plugin is the same to the byte.
+#
+# ROOM: the bytes of RAM the plugin takes past its .bss when it starts (an
+# emulator's memory, from __bss_end__ or the HEAP). The link fails with fewer
+# left below the launch block. Without it such a plugin builds and then finds
+# no room on the cart.
 #
 # HEAP: the plugin may use malloc and new (an emulator core does): the heap
 # stops below the launch block (cvheap.h). Without it, linking malloc fails
@@ -102,6 +109,14 @@ get_filename_component(CVSDK_REVC ${CMAKE_CURRENT_LIST_DIR}/.. ABSOLUTE)
 # costs about 17K more, which took a dozen plugins past 0x2007EC00.
 # -DCVUSB_OPTIMIZE= (empty) builds it with the plugin's own flags again.
 set(CVUSB_OPTIMIZE "-Os" CACHE STRING "the USB code's optimisation (core 0 only); empty: the plugin's own flags")
+
+# CVPAD_SOURCES: the USB pads' files (cvpad.h), the one list of them.
+# cvpad_use() and cvcart_features(... PADS) build these, and TinyUSB's
+# sources, with CVUSB_OPTIMIZE. A plugin that names them itself (flags of
+# its own, a test build) uses ${CVPAD_SOURCES} instead of a list of its own,
+# which the next SDK's new file would leave behind.
+set(CVPAD_SOURCES ${CVSDK_DIR}/cvpad.c ${CVSDK_DIR}/swpro.c ${CVSDK_DIR}/sw2pro.c ${CVSDK_DIR}/cvpadtab.c
+    ${CVSDK_DIR}/hidpad.c ${CVSDK_DIR}/xinput.c)
 
 # cvusb_small(TARGET source...): CVUSB_OPTIMIZE for TinyUSB's sources and these
 function(cvusb_small TARGET)
@@ -239,9 +254,11 @@ function(cvpad_use TARGET)
     if (features MATCHES "PADS|KEYBOARD|MOUSE|MIDI")
         message(FATAL_ERROR "cvpad_use(${TARGET}) with cvcart_features()'s USB features: PADS there takes its place")
     endif()
-    target_sources(${TARGET} PRIVATE ${CVSDK_DIR}/cvpad.c ${CVSDK_DIR}/swpro.c ${CVSDK_DIR}/hidpad.c ${CVSDK_DIR}/xinput.c)
-    cvusb_small(${TARGET} ${CVSDK_DIR}/cvpad.c ${CVSDK_DIR}/swpro.c ${CVSDK_DIR}/hidpad.c ${CVSDK_DIR}/xinput.c
-        ${CVSDK_REVC}/midihello/tinyusb_fix/hub.c)
+    target_sources(${TARGET} PRIVATE ${CVPAD_SOURCES})
+    # the pad table's reader (cvpadtab.h) for size: it runs a report a
+    # millisecond at most, and a no_flash plugin's code is its RAM
+    set_source_files_properties(${CVSDK_DIR}/cvpadtab.c TARGET_DIRECTORY ${TARGET} PROPERTIES COMPILE_OPTIONS -Os)
+    cvusb_small(${TARGET} ${CVPAD_SOURCES} ${CVSDK_REVC}/midihello/tinyusb_fix/hub.c)
     if (NOT CVPAD_TINYUSB_VENDORED)
         # the pico-sdk's TinyUSB 0.18 (no cvpad_tinyusb.cmake): its hub
         # driver asks for the hub descriptor with wValue 0, which a VIA
@@ -323,8 +340,9 @@ function(cvcart_features TARGET)
             endif()
         endforeach()
         if (F_PADS)
-            list(APPEND usb_src ${CVSDK_DIR}/cvpad.c ${CVSDK_DIR}/swpro.c ${CVSDK_DIR}/hidpad.c ${CVSDK_DIR}/xinput.c)
+            list(APPEND usb_src ${CVPAD_SOURCES})
             target_compile_definitions(${TARGET} PRIVATE CVUSB=1)    # cvpad.c's hooks for cvusb.c
+            set_source_files_properties(${CVSDK_DIR}/cvpadtab.c TARGET_DIRECTORY ${TARGET} PROPERTIES COMPILE_OPTIONS -Os)
         endif()
         if (F_KEYBOARD OR F_MOUSE)
             list(APPEND usb_src ${CVSDK_DIR}/cvusb_keys.c)
@@ -384,7 +402,7 @@ function(cvsd_use TARGET)
 endfunction()
 
 function(cvcart_plugin TARGET)
-    cmake_parse_arguments(P "HEAP;XIP" "ID;NAME;VERSION;BY;HOME;ICON;FILE_ICON;FILE;README;CLOCK" "OPENS;USES;NEEDS" ${ARGN})
+    cmake_parse_arguments(P "HEAP;XIP" "ID;NAME;VERSION;BY;HOME;ICON;FILE_ICON;FILE;README;CLOCK;ROOM" "OPENS;USES;NEEDS" ${ARGN})
     if (NOT P_ID OR NOT P_NAME OR NOT P_VERSION)
         message(FATAL_ERROR "cvcart_plugin(${TARGET}): ID, NAME and VERSION are needed")
     endif()
@@ -415,6 +433,9 @@ function(cvcart_plugin TARGET)
     pico_add_map_output(${TARGET})
     pico_add_uf2_output(${TARGET})
     # its RAM stops below the launch block (reserve.ld, cvlaunch.h), and no heap grows into it
+    if (P_ROOM)                                 # (before reserve.ld: its DEFINED() sees only what came before it)
+        target_link_options(${TARGET} PRIVATE -Wl,--defsym=cvcart_room=${P_ROOM})
+    endif()
     target_link_options(${TARGET} PRIVATE ${CVSDK_DIR}/reserve.ld)
     set_property(TARGET ${TARGET} APPEND PROPERTY LINK_DEPENDS ${CVSDK_DIR}/reserve.ld)
     if (P_XIP)
