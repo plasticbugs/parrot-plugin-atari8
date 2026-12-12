@@ -10,9 +10,10 @@
 //   1 START   2 SELECT   3 OPTION   4 RESET (held half a second)
 //   5 SPACE   6 RETURN   7 ESC      8 Y      9 N
 //   * 0 #     the 1, 2 and 3 keys
-// On a 5200 the keypad is the 5200's (they're laid out the same), and
-// controller 2's 1, 2 and 3 are START, PAUSE and RESET (the USB pad's + and
-// -, and the keyboard's F4, P and F5, are too).
+// On a 5200 the keypad is the 5200's (they're laid out the same). Both fire
+// buttons held with 1, 2 or 3, on either controller, are START, PAUSE and
+// RESET, and so are controller 2's 1, 2 and 3 alone (the USB pad's + and -,
+// and the keyboard's F4, P and F5, are too).
 //
 // A USB pad: the d-pad or left stick and the bottom or right face button
 // are the joystick; + START, - SELECT, top button OPTION, left button
@@ -220,11 +221,14 @@ void a8in_frame(const uint8_t joy[2], const uint8_t fire[2], const uint8_t key[2
     bool pause = false;
     for (int n = 0; n < 2; n++) {
         in.stick[n] = stick_of(joy[n]);
-        in.trig[n] = (fire[n] & 1) == 0 || (!is5200 && (fire[n] & 2) == 0);
-        if (is5200 && n == 0 && (fire[n] & 2) == 0) second = true;
         const int k = cvin_decode_key(key[n]);
+        // a 5200's START PAUSE RESET: both fire buttons and 1 2 3, or controller 2's 1 2 3
+        // alone. The fire buttons held for it don't reach the game.
+        const bool spr = is5200 && k >= 1 && k <= 3 && ((fire[n] & 3) == 0 || n == 1);
+        in.trig[n] = !spr && ((fire[n] & 1) == 0 || (!is5200 && (fire[n] & 2) == 0));
+        if (is5200 && n == 0 && !spr && (fire[n] & 2) == 0) second = true;
         if (k < 0 || pad_key >= 0) continue;
-        if (is5200 && n == 1 && k >= 1 && k <= 3) {      // controller 2's 1 2 3: START PAUSE RESET
+        if (spr) {
             static const uint8_t SPR[3] = {AKEY_5200_START, AKEY_5200_PAUSE, AKEY_5200_RESET};
             pad_key = SPR[k - 1];
             continue;

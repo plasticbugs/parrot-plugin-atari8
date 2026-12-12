@@ -45,7 +45,7 @@ The plugin picks the machine:
 - A 130XE (128 KB) when the file's name has "130" or "XE)" in it, and for cartridges over 128 KB
 - 320 KB when the name has "320"
 - If a game crashes the XL, it starts again on an 800
-- An Atari 5200 for .a52 files and 5200 .car files. Its keypad is the controller's keypad, and controller 2's 1, 2 and 3 are START, PAUSE and RESET. 5200 games haven't been tried yet.
+- An Atari 5200 for .a52 files and 5200 .car files. Its keypad is the controller's keypad. For START, PAUSE and RESET, hold both fire buttons and press 1, 2 or 3 on either controller (controller 2's 1, 2 and 3 work alone too). 5200 games haven't been tried yet.
 
 ## Atari's own ROMs
 
