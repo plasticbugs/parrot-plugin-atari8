@@ -13,12 +13,16 @@
 // On a 5200 the keypad is the 5200's (they're laid out the same). Both fire
 // buttons held with 1, 2 or 3, on either controller, are START, PAUSE and
 // RESET, and so are controller 2's 1, 2 and 3 alone (the USB pad's + and -,
-// and the keyboard's F4, P and F5, are too).
+// and the keyboard's F4, P and F5, are too). # held half a second is START
+// and * PAUSE; tapped, they're # and * (hash_star()).
 //
 // A USB pad: the d-pad or left stick and the bottom or right face button
 // are the joystick; + START, - SELECT, top button OPTION, left button
 // SPACE (a 5200's second button), L ESC, R RETURN. (Select and Start held
-// for 2 seconds go back to the menu: the SDK's.)
+// for 2 seconds go back to the menu: the SDK's.) On a 5200 the left stick
+// moves the stick's pots in proportion (the d-pad gives their ends), L and
+// R are * and #, ZL and ZR 1 and 2, the top button 3, + START and - PAUSE,
+// and with one pad plugged in its right stick is controller 2's stick.
 //
 // A USB keyboard is the Atari's, by what's printed on the keys (a US
 // layout): Shift and Control as the Atari's, the arrows as Control and
@@ -212,6 +216,67 @@ static uint8_t stick_of(uint8_t joy) {     // the console's N E S W, low = press
 
 static int reset_frames;
 
+// A 5200's # and * on the console's keypad. Games read both as keys, so a
+// tap is still the key: it goes to the game when it's let go, held as long
+// as it was. Held half a second, # is START and * is PAUSE, for as long as
+// it stays held, and the game never sees the # or *.
+#define HOLD_FRAMES 30
+static int hold_k = -1, hold_frames;            // CVIN_HASH or CVIN_STAR held, and for how many frames
+static int tap_code, tap_frames;                // a tap on its way to the game
+
+// k: the # or * held this frame, or -1. The key for the game this frame, or -1.
+static int hash_star(int k) {
+    if (hold_k >= 0 && k != hold_k) {           // let go
+        if (hold_frames < HOLD_FRAMES) {
+            tap_code = hold_k == CVIN_HASH ? AKEY_5200_HASH : AKEY_5200_ASTERISK;
+            tap_frames = hold_frames < 4 ? 4 : hold_frames;
+        }
+        hold_k = -1;
+    }
+    if (k >= 0) {
+        if (hold_k != k) {
+            hold_k = k;
+            hold_frames = 0;
+        }
+        if (hold_frames < HOLD_FRAMES) hold_frames++;
+        if (hold_frames == HOLD_FRAMES) {
+            tap_frames = 0;
+            return k == CVIN_HASH ? AKEY_5200_START : AKEY_5200_PAUSE;
+        }
+    }
+    if (tap_frames > 0) {
+        tap_frames--;
+        return tap_code;
+    }
+    return -1;
+}
+
+// A USB pad's left stick as a 5200 stick, in proportion: the pots' centre
+// inside a dead zone of an eighth of the way, so a stick at rest (or one
+// that rests a little off centre) reads exactly the centre, and a digital
+// stick's ends at nine tenths of the way, as pads seldom reach the edge on
+// a diagonal. The same ends as a digital stick's, so a game that learns
+// the range as it goes learns the same one from either.
+#define POT_DEAD 256
+#define POT_FULL 1843
+static int pot_axis(int v) {                    // v: -2048..2047, right or down +
+    int a = v < 0 ? -v : v;
+    if (a <= POT_DEAD) return A8_5200_CENTRE;
+    if (a > POT_FULL) a = POT_FULL;
+    const int span = v < 0 ? A8_5200_CENTRE - A8_5200_MIN : A8_5200_MAX - A8_5200_CENTRE;
+    const int off = ((a - POT_DEAD) * span + (POT_FULL - POT_DEAD) / 2) / (POT_FULL - POT_DEAD);
+    return v < 0 ? A8_5200_CENTRE - off : A8_5200_CENTRE + off;
+}
+
+// A stick (x, y up) as pot[0] (x) and pot[1] (y); false (and none) at rest
+static bool stick_pots(int sx, int sy, uint8_t pot[2]) {
+    const int x = pot_axis(sx), y = pot_axis(-sy);
+    if (x == A8_5200_CENTRE && y == A8_5200_CENTRE) return false;
+    pot[0] = (uint8_t)x;
+    pot[1] = (uint8_t)y;
+    return true;
+}
+
 void a8in_frame(const uint8_t joy[2], const uint8_t fire[2], const uint8_t key[2]) {
     const bool is5200 = a8_machine() == A8_MACHINE_5200;
     a8_input_t in;
@@ -219,24 +284,32 @@ void a8in_frame(const uint8_t joy[2], const uint8_t fire[2], const uint8_t key[2
     int pad_key = -1;           // a key from the controllers (keypad, pad buttons)
     bool second = false;        // a 5200's second button
     bool pause = false;
+    int hs = -1;                // a 5200's # or * held on a keypad
     for (int n = 0; n < 2; n++) {
         in.stick[n] = stick_of(joy[n]);
         const int k = cvin_decode_key(key[n]);
         // a 5200's START PAUSE RESET: both fire buttons and 1 2 3, or controller 2's 1 2 3
-        // alone. The fire buttons held for it don't reach the game.
-        const bool spr = is5200 && k >= 1 && k <= 3 && ((fire[n] & 3) == 0 || n == 1);
-        in.trig[n] = !spr && ((fire[n] & 1) == 0 || (!is5200 && (fire[n] & 2) == 0));
-        if (is5200 && n == 0 && !spr && (fire[n] & 2) == 0) second = true;
-        if (k < 0 || pad_key >= 0) continue;
+        // alone. The fire buttons held for it don't reach the game, nor for both fire
+        // buttons and * (the cart's menu, held 2 seconds: the SDK's).
+        const bool both = (fire[n] & 3) == 0;
+        const bool spr = is5200 && k >= 1 && k <= 3 && (both || n == 1);
+        const bool menu = is5200 && k == CVIN_STAR && both;
+        in.trig[n] = !spr && !menu && ((fire[n] & 1) == 0 || (!is5200 && (fire[n] & 2) == 0));
+        if (is5200 && n == 0 && !spr && !menu && (fire[n] & 2) == 0) second = true;
+        if (k < 0 || menu) continue;
+        if (is5200 && (k == CVIN_HASH || k == CVIN_STAR)) {
+            if (hs < 0) hs = k;
+            continue;
+        }
+        if (pad_key >= 0) continue;
         if (spr) {
             static const uint8_t SPR[3] = {AKEY_5200_START, AKEY_5200_PAUSE, AKEY_5200_RESET};
             pad_key = SPR[k - 1];
             continue;
         }
         if (is5200) {
-            static const uint8_t K[12] = {AKEY_5200_0, AKEY_5200_1, AKEY_5200_2, AKEY_5200_3,
-                                          AKEY_5200_4, AKEY_5200_5, AKEY_5200_6, AKEY_5200_7,
-                                          AKEY_5200_8, AKEY_5200_9, AKEY_5200_ASTERISK, AKEY_5200_HASH};
+            static const uint8_t K[10] = {AKEY_5200_0, AKEY_5200_1, AKEY_5200_2, AKEY_5200_3, AKEY_5200_4,
+                                          AKEY_5200_5, AKEY_5200_6, AKEY_5200_7, AKEY_5200_8, AKEY_5200_9};
             pad_key = K[k];
             continue;
         }
@@ -256,18 +329,33 @@ void a8in_frame(const uint8_t joy[2], const uint8_t fire[2], const uint8_t key[2
         }
     }
 #if CVUSB_PADS
+    gamepad_t pads[CVUSB_PAD_MAX];
+    bool have[CVUSB_PAD_MAX];
+    for (int n = 0; n < CVUSB_PAD_MAX; n++) have[n] = cvusb_pad(n, &pads[n]);
     for (int n = 0; n < CVUSB_PAD_MAX; n++) {
-        gamepad_t p;
-        if (!cvusb_pad(n, &p)) continue;
-        const uint32_t d = cvusb_pad_dirs(&p), b = p.buttons;
+        if (!have[n]) continue;
+        const gamepad_t *p = &pads[n];
+        const uint32_t b = p->buttons;
+        uint32_t d = cvusb_pad_dirs(p);
+        // a 5200: the d-pad's directions, or the left stick in proportion
+        if (is5200 && !(b & (GP_UP | GP_DOWN | GP_LEFT | GP_RIGHT)) && stick_pots(p->lx, p->ly, &in.pot[2 * n]))
+            d = 0;
         in.stick[n] |= (uint8_t)((d & GP_UP ? A8_UP : 0) | (d & GP_DOWN ? A8_DOWN : 0) |
                                  (d & GP_LEFT ? A8_LEFT : 0) | (d & GP_RIGHT ? A8_RIGHT : 0));
         if (b & (GP_SOUTH | GP_EAST)) in.trig[n] = 1;
         if (is5200) {
             if (n == 0 && (b & GP_WEST)) second = true;
+            // with one pad, its right stick is controller 2's stick: Robotron's and
+            // Space Dungeon's second stick, which aims the shots
+            if (n == 0 && !have[1]) stick_pots(p->rx, p->ry, &in.pot[2]);
+            // the keys games ask for most: * and # (game options), 1 and 2 (players, skill)
+            if (b & GP_NORTH) pad_key = AKEY_5200_3;
+            if (b & GP_ZL) pad_key = AKEY_5200_1;
+            if (b & GP_ZR) pad_key = AKEY_5200_2;
+            if (b & GP_L) pad_key = AKEY_5200_ASTERISK;
+            if (b & GP_R) pad_key = AKEY_5200_HASH;
             if (b & GP_PLUS) pad_key = AKEY_5200_START;
             if (b & GP_MINUS) pause = true;
-            if (b & GP_NORTH) pad_key = AKEY_5200_ASTERISK;
             continue;
         }
         if (b & GP_PLUS) in.start = 1;
@@ -280,6 +368,10 @@ void a8in_frame(const uint8_t joy[2], const uint8_t fire[2], const uint8_t key[2
         }
     }
 #endif
+    if (is5200) {
+        const int c = hash_star(hs);
+        if (c >= 0 && pad_key < 0) pad_key = c;
+    }
     // RESET: keypad 4 held half a second, or F5
     if (pad_key == -2) {
         if (++reset_frames == 30) a8_warmstart();

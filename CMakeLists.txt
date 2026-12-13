@@ -49,6 +49,6 @@ set_source_files_properties(src/main.c src/a8core.c src/a8files.c PROPERTIES COM
 cvcart_features(atari_8_bit PADS KEYBOARD PSRAM CARD)
 
 # The plugin (docs/plugin-rules.md). HEAP: the core and fmemopen() use malloc.
-cvcart_plugin(atari_8_bit ID parrotcart.atari8 NAME "Atari 8-bit" VERSION 0.1.2 BY "Parrot Cart"
+cvcart_plugin(atari_8_bit ID parrotcart.atari8 NAME "Atari 8-bit" VERSION 0.1.3 BY "Parrot Cart"
               ICON src/icon.txt README README.md FILE ATARI8.CVP HEAP
               HOME /ATARI8 OPENS .xex .com .exe .atr .xfd .car .a52 FILE_ICON src/file_icon.txt)

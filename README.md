@@ -45,7 +45,35 @@ The plugin picks the machine:
 - A 130XE (128 KB) when the file's name has "130" or "XE)" in it, and for cartridges over 128 KB
 - 320 KB when the name has "320"
 - If a game crashes the XL, it starts again on an 800
-- An Atari 5200 for .a52 files and 5200 .car files. Its keypad is the controller's keypad. For START, PAUSE and RESET, hold both fire buttons and press 1, 2 or 3 on either controller (controller 2's 1, 2 and 3 work alone too). 5200 games haven't been tried yet.
+- An Atari 5200 for .a52 files and 5200 .car files
+
+## Atari 5200
+
+The console's controller works as the 5200's:
+
+- Stick: the stick, pushed all the way
+- Left fire button: fire. Right fire button: the second button.
+- Keypad: the 5200's keypad
+- # held half a second: START. \* held half a second: PAUSE. A quick press is still # or \*, and the game gets it when you let go.
+- Both fire buttons and 1, 2 or 3: START, PAUSE and RESET. Controller 2's 1, 2 and 3 work alone too.
+
+A USB game pad:
+
+- Left stick: the stick, as far as you push it. D-pad: the stick, pushed all the way.
+- Bottom or right button: fire. Left button: the second button.
+- Plus: START, minus: PAUSE
+- L: \*, R: #, ZL: 1, ZR: 2, top button: 3
+- With only one pad plugged in, its right stick is controller 2's stick. Robotron: 2084 and Space Dungeon aim with it.
+
+Some games check whether a stick or a Trak-Ball is plugged in, as on a real 5200, and play differently for each:
+
+- Pole Position steers straight again when you let go. It learns how far the stick goes, so steer all the way left and right once. Up is low gear, down is high.
+- In Missile Command and Super Breakout, the cursor and the bat follow the stick and go back to the middle when you let go.
+- Galaxian learns the stick too. The ship slides right until you push right all the way once.
+
+In Q\*bert, hold fire and push a diagonal to jump.
+
+In Star Raiders, holding # starts the game, so press # once for each skill level.
 
 ## Atari's own ROMs
 
@@ -94,7 +122,7 @@ cmake -B build -G Ninja \
 ninja -C build
 ```
 
-- `test/run.sh atari8 atari8-open atari8-usb` tries it on a model of the console (docs/testing.md)
+- `test/run.sh atari8 atari8-open atari8-usb atari8-5200` tries it on a model of the console (docs/testing.md)
 - `test/bench.sh GAME.xex 900 150` times it on a model of the cart's processor at 150 MHz (tools/armcount)
 - `tools/a8palette/build.sh` makes `src/a8palette.h` from atari800's palette code
 - docs/getting-started.md: installing the tools, and using the card

@@ -127,11 +127,24 @@ int PLATFORM_TRIG(int num) {
     return a8_input.trig[num] ? 0 : 1;
 }
 
-// 5200 analog sticks (input.c, A8_POT_INPUT): the centre, so that input.c
-// takes the stick's directions. Paddles on the 400/800/XL: none (228).
+// 5200 sticks (input.c, A8_POT_INPUT, at the start of each frame). A 5200
+// stick's pots hang off pot common, which the game turns on with bit 2 of
+// CONSOL (GTIA). It's off at power on. With it off a stick's pots never
+// charge and read 228, but a Trak-Ball's still give values: that's how
+// Pole Position, Super Breakout, Missile Command, Centipede, Galaxian and
+// others tell a Trak-Ball from a stick, at power on or as a game starts.
+// atari800 and MAME don't model it, so those games took the sticks for
+// Trak-Balls, and Pole Position's wheel kept turning while the stick was
+// off centre and stayed turned when it was let go.
+// With it on: the USB pad's analog stick (a8input.c), or the centre, so
+// that input.c takes the stick's directions.
+// Paddles on the 400/800/XL: none (228).
+extern UBYTE consol_mask;       // gtia.c: CONSOL as last written, inverted (bits 0-3)
 int Atari_POT(int num) {
-    (void)num;
-    return Atari800_machine_type == Atari800_MACHINE_5200 ? INPUT_joy_5200_center : 228;
+    if (Atari800_machine_type != Atari800_MACHINE_5200) return 228;
+    if (consol_mask & 0x04) return 228;
+    const int v = a8_input.pot[num & 7];
+    return v ? v : INPUT_joy_5200_center;
 }
 
 // ---- the machine ---------------------------------------------------------------

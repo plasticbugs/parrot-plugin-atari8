@@ -21,7 +21,16 @@ typedef struct {
     int key;                // the AKEY_* code held (with AKEY_SHFT, AKEY_CTRL), or AKEY_NONE
     int shift, ctrl;        // SHIFT / CONTROL held, as the Atari reads them alone (a 5200: shift is its second button)
     bool brk;               // BREAK held
+    uint8_t pot[8];         // a 5200's sticks from a USB pad's analog stick: x, y for each port, or 0 for
+                            // none (then the stick's directions, as A8_5200_MIN, _CENTRE and _MAX)
 } a8_input_t;
+
+// A 5200 stick's pot values, as atari800's INPUT_joy_5200_min, _center and
+// _max: a digital stick reads one of these, an analog one anything between.
+// 228 is a pot that never charged: no stick, or pot common off (a8plat.c).
+#define A8_5200_MIN    6
+#define A8_5200_CENTRE 114
+#define A8_5200_MAX    220
 
 extern a8_input_t a8_input;
 

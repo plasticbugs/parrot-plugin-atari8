@@ -307,6 +307,35 @@ if wanted atari8-open; then
         PC_SCRIPT="1500:key=1 1900:key= 2500:joy=fire 2900:joy= 3300:joy=right" \
         run atari8-open "$kit/src" $a8opts 'note "TEST.XEX XL 60/s' 'psg 80 10 91' 'psg 82 08 91' '^ *2[5-8][0-9]{2} psg 81 00 9F' 'back to the menu'
 fi
+# A 5200 cartridge (test/a5200test.py) that plays what it reads from controller 1: POT0
+# and POT1 as tones on PSG voices 0 and 1 (83 19: 114, the centre), the keypad's key on
+# voice 2. The stick at rest; pot common off while fire is held (82 32: 228); the stick
+# left (89 01: 6); a USB pad's left stick part of the way left (63) and at rest a little
+# off centre (114). Then # and * tapped (CE 0E #, CC 0F *) and held (CB 13 START, CF 11
+# PAUSE), the pad's L R ZL ZR and top button (* # 1 2 3), and both fire buttons with *,
+# the menu, which sends the game neither fire nor *.
+if wanted atari8-5200; then
+    python3 -I "$kit/test/a5200test.py" "$out/a5200test.a52"
+    card "MS-DOS FAT32:MBRSPUD:fat32" "$out/a5200test.a52=/ATARI8/TEST.A52"
+    # shellcheck disable=SC2086
+    PC_CARD=$out/card-fat32.cdr PC_OPEN="/ATARI8/TEST.A52" PC_END=11000 \
+        PC_SCRIPT="1500:joy=fire 1800:joy= 2000:joy=left 2300:joy= 2400:pad= 2500:lstick=-1000,0 \
+2800:lstick=150,-200 3000:key=# 3100:key= 3400:key=# 4200:key= 4500:key=* 4600:key= 4900:key=* \
+5700:key= 6000:pad=l 6200:pad=r 6400:pad=zl 6600:pad=zr 6800:pad=north 7000:pad= \
+7500:joy=fire+fire2 7500:key=*" \
+        run atari8-5200 "$kit/src" $a8opts 'note "TEST.A52 5200 60/s' \
+        '^ *1[0-4][0-9]{2} psg 83 19 92 A3 19 B2 C1 00' '^ *1[5-7][0-9]{2} psg 82 32 92 A2 32 B2' \
+        '^ *2[0-2][0-9]{2} psg 89 01 92 A3 19 B2' '^ *2[5-7][0-9]{2} psg 80 0E 92 A3 19 B2' \
+        '^ *2[89][0-9]{2} psg 83 19 92 A3 19 B2' \
+        '^ *3[12][0-9]{2} psg .* CE 0E' '!^ *3[0-3][0-9]{2} psg .* CB 13' \
+        '^ *(39|4[01])[0-9]{2} psg .* CB 13' '!^ *(3[5-9]|4[0-4])[0-9]{2} psg .* CE 0E' \
+        '^ *4[67][0-9]{2} psg .* CC 0F' '!^ *4[5-8][0-9]{2} psg .* CF 11' \
+        '^ *5[4-6][0-9]{2} psg .* CF 11' '!^ *(49|5[0-7])[0-9]{2} psg .* CC 0F' \
+        '^ *6[01][0-9]{2} psg .* CC 0F' '^ *6[23][0-9]{2} psg .* CE 0E' '^ *6[45][0-9]{2} psg .* C0 15' \
+        '^ *6[67][0-9]{2} psg .* C9 14' '^ *6[89][0-9]{2} psg .* C2 14' \
+        '!^ *(7[5-9]|8[0-9]|9[0-9])[0-9]{2} psg (82 32|.* (CC 0F|CF 11))' \
+        'the controllers: back to the menu'
+fi
 # ---- the examples ----
 # (left out with examples/: tools/new-plugin.py --examples keeps them)
 
