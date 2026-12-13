@@ -67,9 +67,10 @@ A USB game pad:
 
 Some games check whether a stick or a Trak-Ball is plugged in, as on a real 5200, and play differently for each:
 
-- Pole Position steers straight again when you let go. It learns how far the stick goes, so steer all the way left and right once. Up is low gear, down is high.
+- Pole Position steers straight again when you let go. Up is low gear, down is high.
 - In Missile Command and Super Breakout, the cursor and the bat follow the stick and go back to the middle when you let go.
-- Galaxian learns the stick too. The ship slides right until you push right all the way once.
+
+A few games learn how far the stick goes as you play. On a real 5200, players rolled the stick around its edge before a game, and the plugin does the same. Each time a game switches its sticks on, a stick you aren't touching goes to its four edges for 8 frames (an eighth of a second). Without this, Galaxian's ship slides right, the Xevious prototype's ship slides left and up, the Tempest prototype's start level climbs and a RealSports Basketball player walks up the court. In the Looney Tunes Hotel prototype the player still walks right until you push the stick part of the way.
 
 In Q\*bert, hold fire and push a diagonal to jump.
 

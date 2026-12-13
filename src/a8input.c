@@ -23,6 +23,8 @@
 // moves the stick's pots in proportion (the d-pad gives their ends), L and
 // R are * and #, ZL and ZR 1 and 2, the top button 3, + START and - PAUSE,
 // and with one pad plugged in its right stick is controller 2's stick.
+// A 5200 stick at rest is rolled to its edges for 8 frames whenever a game
+// turns its pots on, for the games that learn its range (sweep_frame()).
 //
 // A USB keyboard is the Atari's, by what's printed on the keys (a US
 // layout): Shift and Control as the Atari's, the arrows as Control and
@@ -277,6 +279,49 @@ static bool stick_pots(int sx, int sy, uint8_t pot[2]) {
     return true;
 }
 
+// ---- a 5200 stick sweep ----------------------------------------------------------
+// Some 5200 games learn the stick's range as they're played, from a guess
+// that can make a centred stick read as pushed until it has been all the
+// way over once. (Players of the real thing rolled the stick round its edge
+// first.) Galaxian's ship drifts right, Xevious's ship left and up, the
+// Tempest prototype's start level climbs, and a RealSports Basketball
+// player walks up the court. So when a game turns its pots on (pot common,
+// CONSOL bit 2: at power-on, and in some games as play, a life or a race
+// starts, which is when they start learning), each controller whose stick
+// is at rest has its pots taken to their ends, two frames each: left,
+// right, up, down, then back to the centre. 8 frames, ending the moment
+// the player touches that stick. Not after START: a game already in play
+// then moves its player (Missile Command's cursor ends up 13 pixels over).
+// The games that need it turn their pots on as play starts anyway, and the
+// ones that only learn afresh at START start from a guess that reads a
+// centred stick as centred.
+#define SWEEP_WAIT 2            // frames from pots on to the sweep
+#define SWEEP_FRAMES 8
+static int sweep_wait;          // frames to go before a sweep, 0 none
+static int sweep_t = -1;        // the sweep's frame, -1 none
+static uint8_t sweep_ports;     // the controllers in it (bits 0, 1)
+static bool pots_were_live;
+
+static void sweep_frame(a8_input_t *in) {
+    const bool live = a8_pots_live();
+    if (live && !pots_were_live) sweep_wait = SWEEP_WAIT;
+    pots_were_live = live;
+    if (sweep_wait > 0 && --sweep_wait == 0) {
+        sweep_t = 0;
+        sweep_ports = 3;
+    }
+    if (sweep_t < 0) return;
+    for (int n = 0; n < 2; n++) {
+        uint8_t *pot = &in->pot[2 * n];
+        if (in->stick[n] || pot[0] || pot[1]) sweep_ports &= (uint8_t)~(1 << n);    // touched: stop
+        if (!(sweep_ports & (1 << n))) continue;
+        const int axis = sweep_t / 4, end = (sweep_t / 2) & 1;
+        pot[axis] = end ? A8_5200_MAX : A8_5200_MIN;
+        pot[axis ^ 1] = A8_5200_CENTRE;
+    }
+    if (++sweep_t == SWEEP_FRAMES) sweep_t = -1;
+}
+
 void a8in_frame(const uint8_t joy[2], const uint8_t fire[2], const uint8_t key[2]) {
     const bool is5200 = a8_machine() == A8_MACHINE_5200;
     a8_input_t in;
@@ -393,6 +438,7 @@ void a8in_frame(const uint8_t joy[2], const uint8_t fire[2], const uint8_t key[2
     if (pause) in.key = AKEY_5200_PAUSE;
     if (is5200) {
         in.shift = second;
+        sweep_frame(&in);
     } else {
         in.shift = (mods & CVKEY_SHIFT) != 0;
         in.ctrl = (mods & CVKEY_CTRL) != 0;

@@ -146,6 +146,7 @@ int Atari_POT(int num) {
     const int v = a8_input.pot[num & 7];
     return v ? v : INPUT_joy_5200_center;
 }
+bool a8_pots_live(void) { return !(consol_mask & 0x04); }
 
 // ---- the machine ---------------------------------------------------------------
 static int machine;

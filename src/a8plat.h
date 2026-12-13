@@ -53,6 +53,8 @@ extern uint8_t *a8_spare;
 // the core couldn't start or open the game.
 bool a8_start(int machine, bool have_game, bool basic);
 int a8_machine(void);
+// A 5200's pots are live: pot common on (CONSOL bit 2), so they read the sticks.
+bool a8_pots_live(void);
 // One frame of the Atari (262 lines). draw: ANTIC draws the picture into
 // a8_screen (and works out the collisions, which games need every frame).
 void a8_frame(bool draw);

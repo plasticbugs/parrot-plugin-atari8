@@ -311,22 +311,28 @@ fi
 # and POT1 as tones on PSG voices 0 and 1 (83 19: 114, the centre), the keypad's key on
 # voice 2. The stick at rest; pot common off while fire is held (82 32: 228); the stick
 # left (89 01: 6); a USB pad's left stick part of the way left (63) and at rest a little
-# off centre (114). Then # and * tapped (CE 0E #, CC 0F *) and held (CB 13 START, CF 11
-# PAUSE), the pad's L R ZL ZR and top button (* # 1 2 3), and both fire buttons with *,
-# the menu, which sends the game neither fire nor *.
+# off centre (114). When pot common comes back on, the stick at rest is swept: left,
+# right, up, down, two frames each (89 01, 86 30, A9 01, A6 30), but not while the
+# pad's stick is held part left (the pad's fire button turns pot common off and on).
+# Then # and * tapped (CE 0E #, CC 0F *) and held (CB 13 START, CF 11 PAUSE), the
+# pad's L R ZL ZR and top button (* # 1 2 3), and both fire buttons with *, the menu,
+# which sends the game neither fire nor *.
 if wanted atari8-5200; then
     python3 -I "$kit/test/a5200test.py" "$out/a5200test.a52"
     card "MS-DOS FAT32:MBRSPUD:fat32" "$out/a5200test.a52=/ATARI8/TEST.A52"
     # shellcheck disable=SC2086
     PC_CARD=$out/card-fat32.cdr PC_OPEN="/ATARI8/TEST.A52" PC_END=11000 \
         PC_SCRIPT="1500:joy=fire 1800:joy= 2000:joy=left 2300:joy= 2400:pad= 2500:lstick=-1000,0 \
-2800:lstick=150,-200 3000:key=# 3100:key= 3400:key=# 4200:key= 4500:key=* 4600:key= 4900:key=* \
+2600:pad=south 2650:pad= 2800:lstick=150,-200 3000:key=# 3100:key= 3400:key=# 4200:key= 4500:key=* 4600:key= 4900:key=* \
 5700:key= 6000:pad=l 6200:pad=r 6400:pad=zl 6600:pad=zr 6800:pad=north 7000:pad= \
 7500:joy=fire+fire2 7500:key=*" \
         run atari8-5200 "$kit/src" $a8opts 'note "TEST.A52 5200 60/s' \
         '^ *1[0-4][0-9]{2} psg 83 19 92 A3 19 B2 C1 00' '^ *1[5-7][0-9]{2} psg 82 32 92 A2 32 B2' \
         '^ *2[0-2][0-9]{2} psg 89 01 92 A3 19 B2' '^ *2[5-7][0-9]{2} psg 80 0E 92 A3 19 B2' \
         '^ *2[89][0-9]{2} psg 83 19 92 A3 19 B2' \
+        '^ *18[0-9]{2} psg 89 01 92 A3 19 B2' '^ *1[89][0-9]{2} psg 86 30 92 A3 19 B2' \
+        '^ *19[0-9]{2} psg 83 19 92 A9 01 B2' '^ *19[0-9]{2} psg 83 19 92 A6 30 B2' \
+        '^ *26[0-4][0-9] psg 82 32' '^ *27[0-9]{2} psg 80 0E' '!^ *2[67][0-9]{2} psg (86 30|.* A9 01|.* A6 30)' \
         '^ *3[12][0-9]{2} psg .* CE 0E' '!^ *3[0-3][0-9]{2} psg .* CB 13' \
         '^ *(39|4[01])[0-9]{2} psg .* CB 13' '!^ *(3[5-9]|4[0-4])[0-9]{2} psg .* CE 0E' \
         '^ *4[67][0-9]{2} psg .* CC 0F' '!^ *4[5-8][0-9]{2} psg .* CF 11' \
