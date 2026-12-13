@@ -90,7 +90,7 @@ Bubble Bobble's cartridge, for one, needs `ATARIXL.ROM`.
 
 The Atari's screen is 320 pixels wide and the ColecoVision's 256, so every 8 Atari pixels become 6: the middle 4 stay and each pair at the ends becomes one. Atari letters are drawn in the middle of their 8 columns, so 40-column text keeps every stroke. The 192 lines are shown one for one. When a game's screen sits higher or lower than usual, the picture moves to follow it after half a second.
 
-Each Atari colour becomes the nearest of the ColecoVision's 15, keeping light colours light and dark ones dark. The ColecoVision allows two colours in each 8-pixel row of a tile, so busy, colourful pictures lose some detail.
+Each Atari colour becomes one of the ColecoVision's 15 from the same family, so yellow stays yellow and dark green stays green. Dark shades take the darkest colour of their family, since the ColecoVision has few dark ones, and the palest pinks and blues become white. The ColecoVision allows two colours in each 8-pixel row of a tile, so busy, colourful pictures lose some detail.
 
 POKEY's four sound channels play on the console's three tones and its noise. The three loudest tones play, and noise goes to the noise channel. Sampled sound and speech are silent.
 

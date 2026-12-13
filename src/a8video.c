@@ -26,15 +26,21 @@
 // one that is a lone stroke is kept: the one that differs from its
 // neighbour outside the pair, when the other matches its own.
 //
-// The 15 colours: each of the Atari's 256 is given its nearest TMS9918
-// colour in OKLab, with lightness counted twice, so that light and dark
-// stay light and dark (text in one hue, darker and lighter, stays
-// readable). Greys stay grey: black, grey or white. lib/nescv then picks
+// The 15 colours: a fixed table, by hue (the colour number's top four
+// bits) and brightness (the next three; the lowest bit doesn't show),
+// gives each Atari colour a TMS9918 colour of the same family, so yellow
+// stays yellow and dark green stays green. The TMS9918's colours are all
+// middling to light, so dark shades take the family's darkest (dark red
+// for browns, dark blue, dark green), and lighter shades step up through
+// the family where it has more than one, which keeps text in one hue on a
+// darker shade of it readable. Hue 0 is black, grey and white. A hue's
+// darkest shade is black, except in the deep blues, and the palest reds,
+// pinks, purples and blues, nearly white on an Atari, are white. The
+// table was picked by eye against MAME's 5200 picture. lib/nescv then picks
 // two of them for each 8-pixel row of each cell, keeps a cache of cells
 // on the console, and sends what changed, a list a TV frame, with the
 // name tables double-buffered so a picture is never shown half drawn.
 #include "a8video.h"
-#include <math.h>
 #include <string.h>
 #include "a8plat.h"
 #include "nescv/nescv.h"
@@ -47,46 +53,29 @@ static int y;                   // the line ANTIC is on
 static bool drawing;            // this frame is the next picture
 static int first_pf, last_pf;   // this frame's first and last playfield lines
 static int moving;              // frames the playfield has been out of view
-static const uint8_t TMS[16][3] = {
-    {0, 0, 0},       {0, 0, 0},       {33, 200, 66},   {94, 220, 120},
-    {84, 85, 237},   {125, 118, 252}, {212, 82, 77},   {66, 235, 245},
-    {252, 85, 84},   {255, 121, 120}, {212, 193, 84},  {230, 206, 128},
-    {33, 176, 59},   {201, 91, 186},  {204, 204, 204}, {255, 255, 255},
+enum { BLK = 1, MGRN, LGRN, DBLU, LBLU, DRED, CYAN, MRED, LRED, DYEL, LYEL, DGRN, MAG, GREY, WHITE };
+static const uint8_t TMS_OF[16][8] = {
+    // brightness 0     2     4     6     8     A     C     E
+    {BLK,  BLK,  BLK,  GREY, GREY, GREY, GREY, WHITE},   // 0 grey
+    {BLK,  DRED, DRED, DRED, DYEL, DYEL, LYEL, LYEL},    // 1 gold
+    {BLK,  DRED, DRED, DRED, DYEL, DYEL, LYEL, LYEL},    // 2 orange
+    {BLK,  DRED, DRED, DRED, MRED, LRED, LRED, WHITE},   // 3 red-orange
+    {BLK,  DRED, DRED, DRED, MRED, LRED, LRED, WHITE},   // 4 red, pink
+    {BLK,  MAG,  MAG,  MAG,  MAG,  MAG,  LRED, WHITE},   // 5 magenta
+    {DBLU, DBLU, DBLU, LBLU, LBLU, MAG,  MAG,  WHITE},   // 6 purple
+    {DBLU, DBLU, DBLU, DBLU, LBLU, LBLU, LBLU, WHITE},   // 7 violet
+    {DBLU, DBLU, DBLU, DBLU, LBLU, LBLU, LBLU, WHITE},   // 8 blue
+    {DBLU, DBLU, DBLU, DBLU, LBLU, CYAN, CYAN, CYAN},    // 9 light blue
+    {BLK,  DBLU, DBLU, DBLU, CYAN, CYAN, CYAN, CYAN},    // A turquoise
+    {BLK,  DGRN, DGRN, DGRN, MGRN, LGRN, LGRN, CYAN},    // B green-blue
+    {BLK,  DGRN, DGRN, DGRN, MGRN, LGRN, LGRN, LGRN},    // C green
+    {BLK,  DGRN, DGRN, DGRN, MGRN, LGRN, LGRN, LGRN},    // D yellow-green
+    {BLK,  DGRN, DGRN, DGRN, DYEL, DYEL, LYEL, LYEL},    // E olive
+    {BLK,  DRED, DRED, DRED, DYEL, DYEL, LYEL, LYEL},    // F gold
 };
 
-static float lin(int v) {
-    const float c = (float)v / 255.0f;
-    return c <= 0.04045f ? c / 12.92f : powf((c + 0.055f) / 1.055f, 2.4f);
-}
-
-static void oklab(int r, int g, int b, float out[3]) {
-    const float R = lin(r), G = lin(g), B = lin(b);
-    const float l = cbrtf(0.4122214708f * R + 0.5363325363f * G + 0.0514459929f * B);
-    const float m = cbrtf(0.2119034982f * R + 0.6806995451f * G + 0.1073969566f * B);
-    const float s = cbrtf(0.0883024619f * R + 0.2817188376f * G + 0.6299787005f * B);
-    out[0] = 0.2104542553f * l + 0.7936177850f * m - 0.0040720468f * s;
-    out[1] = 1.9779984951f * l - 2.4285922050f * m + 0.4505937099f * s;
-    out[2] = 0.0259040371f * l + 0.7827717662f * m - 0.8086757660f * s;
-}
-
 static void palette_init(void) {
-    float tms[16][3];
-    for (int t = 1; t < 16; t++) oklab(TMS[t][0], TMS[t][1], TMS[t][2], tms[t]);
-    for (int c = 0; c < 256; c++) {
-        const int rgb = a8_palette(c);
-        float lab[3];
-        oklab(rgb >> 16 & 255, rgb >> 8 & 255, rgb & 255, lab);
-        const bool grey = (c >> 4) == 0;
-        int best = 1;
-        float bd = 1e9f;
-        for (int t = 1; t < 16; t++) {
-            if (grey && t != 1 && t != 14 && t != 15) continue;
-            const float dl = lab[0] - tms[t][0], da = lab[1] - tms[t][1], db = lab[2] - tms[t][2];
-            const float d = 2 * dl * dl + da * da + db * db;
-            if (d < bd) bd = d, best = t;
-        }
-        lut[c] = (uint8_t)best;
-    }
+    for (int c = 0; c < 256; c++) lut[c] = TMS_OF[c >> 4][c >> 1 & 7];
 }
 
 void *a8v_scratch(size_t n) { return n <= sizeof enc ? (void *)&enc : NULL; }
