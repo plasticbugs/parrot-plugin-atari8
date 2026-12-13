@@ -116,22 +116,47 @@ tree() {
 }
 
 # ---- the plugin in src/ (tools/new-plugin.py rewrites this part) ----
+# atari800's core, as CMakeLists.txt builds it (test/run.sh gives the
+# models the same): --vendor and a file, a line each. Visual C++ can't build
+# the core or a8files.c (no <strings.h>, no fmemopen()), so on Windows the
+# Atari runs are left out.
+a8core() {
+    for f in "$kit"/vendor/atari800/src/*.c "$kit"/vendor/atari800/src/roms/*.c; do
+        case $(basename "$f" .c) in
+            pokeysnd|mzpokeysnd|colours|colours_ntsc|colours_pal|colours_external|cfg|rtime) ;;
+            *) printf -- '--vendor\n../%s\n' "${f#"$kit"/}" ;;
+        esac
+    done
+    printf -- '--include\n../vendor/atari800/src\n--define\nHAVE_CONFIG_H\n--define\nNESCV_FAST_KEYS\n--define\nNESCV_MEMO_BITS=10\n'
+}
+a8opts=$(a8core)
+if [ $windows = 1 ]; then echo "(the Atari runs are left out on Windows: Visual C++ can't build atari800's core)"; ONLY=none; fi
 # Each run fails on any rule the models see (test/host/host.c). With expect,
 # add what your plugin's log must show, as grep -E patterns:
 # its note ('note "Saved"'), PSG bytes ('psg 9F'), MIDI ('midi 90 3C'). A
 # pattern that starts with ! must not show ('!psg.* F0').
 if wanted atari8; then
-    run atari8 "$kit/src" --ms 3000 --script "500:joy=up+fire 900:joy= 1200:key=5 1500:key= 2000:joy=fire2 2300:joy="
+    # shellcheck disable=SC2086
+    run atari8 "$kit/src" $a8opts --ms 3000 --script "500:joy=up+fire 900:joy= 1200:key=5 1500:key= 2000:joy=fire2 2300:joy="
     expect 'back to the menu'
 fi
 if wanted atari8-usb; then
-    run atari8-usb "$kit/src" --ms 4000 --script "2000:pad=south+l 2100:lstick=1500,-900 2200:rstick=-2048,2047 2400:pad=east+up 2600:keydown=0B 2650:keyup=0B 2700:mods=02 2750:keydown=1E 2800:keyup=1E 2850:mods=0 2900:keydown=0C 2950:keyup=0C 3000:keydown=2A 3050:keyup=2A 3800:snap=usb"
-    expect 'usb: the port is a host' 'back to the menu'
+    # (test/run.sh's: BASIC from a USB keyboard, then a pad plugged in and out)
+    k=2000 s=
+    for u in 16 12 37 27 36 1E 1F 1E 36 1E 27 36 25 28; do s="$s $k:keydown=$u $((k + 60)):keyup=$u"; k=$((k + 150)); done
+    # shellcheck disable=SC2086
+    run atari8-usb "$kit/src" $a8opts --ms 5000 --script "$s 4500:pad=south+plus 4700:pad=off"
+    expect 'usb: the port is a host' 'psg 8B 1A 92' 'back to the menu'
 fi
 if wanted atari8-open; then
-    tree "$out/card"
-    run atari8-open-folder "$kit/src" --card "$out/card" --open "/A first file.txt" --ms 2500
-    expect 'back to the menu'
+    # (test/run.sh's: test/a8test.py's program opened from the card)
+    rm -rf "$out/card"; mkdir -p "$out/card/ATARI8"
+    "$py" -I "$kit/test/a8test.py" "$out/card/ATARI8/TEST.XEX"
+    # shellcheck disable=SC2086
+    run atari8-open-folder "$kit/src" $a8opts --card "$out/card" --open "/ATARI8/TEST.XEX" --ms 4000 \
+        --script "1500:key=1 1900:key= 2500:joy=fire 2900:joy= 3300:joy=right"
+    expect 'note "TEST.XEX XL 60/s' 'psg 80 10 91' 'psg 82 08 91' 'back to the menu'
+    # (the picture only: a folder for a card reads the file sooner than the models' card image)
     same_as atari8-open picture
 fi
 # ---- the examples ----

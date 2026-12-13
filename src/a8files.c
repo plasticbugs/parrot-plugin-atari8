@@ -8,6 +8,11 @@
 // Cartridges aren't copied: the core's image points at the file
 // (A8_MapFile, the cartridge.c patch Pico2Atari8 made for its flash).
 // After Pico2Atari8's a8_files.cpp (alijani1/Pico2Atari8, GPL-3.0).
+// fmemopen() is POSIX 2008, which glibc declares only when asked. The
+// console's model and the simulator build this file on Linux too.
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE
+#endif
 #include "a8files.h"
 #include <string.h>
 
