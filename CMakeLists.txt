@@ -18,7 +18,7 @@ set(CMAKE_C_COMPILER_LAUNCHER ${CMAKE_COMMAND} -E env SOURCE_DATE_EPOCH=${BUILD_
 set(CMAKE_CXX_COMPILER_LAUNCHER ${CMAKE_COMMAND} -E env SOURCE_DATE_EPOCH=${BUILD_EPOCH})
 
 add_executable(atari_8_bit src/main.c src/a8plat.c src/a8stubs.c src/a8files.c src/a8video.c
-               src/a8sound.c src/a8input.c src/a8roms.c src/a8fuji.c src/a8fnio_local.c src/a8fnio_net.c
+               src/a8sound.c src/a8input.c src/a8roms.c src/a8fuji.c src/a8clock.c src/a8fnio_local.c src/a8fnio_net.c
                ${PARROTCART_DIR}/lib/nescv/nescv.c)
 parrotcart_frames(atari_8_bit CONTROLLER2)   # a whole picture every TV frame, both controllers
 
@@ -45,7 +45,7 @@ foreach(f IN LISTS a8_core)
 endforeach()
 set_source_files_properties(${PARROTCART_DIR}/lib/nescv/nescv.c src/a8video.c src/a8plat.c PROPERTIES
     COMPILE_OPTIONS "-O3;-fno-data-sections")
-set_source_files_properties(src/main.c src/a8core.c src/a8files.c src/a8roms.c src/a8fuji.c src/a8fnio_local.c src/a8fnio_net.c
+set_source_files_properties(src/main.c src/a8core.c src/a8files.c src/a8roms.c src/a8fuji.c src/a8clock.c src/a8fnio_local.c src/a8fnio_net.c
     PROPERTIES COMPILE_OPTIONS "-Os")
 
 # The features (docs/features.md): USB pads and keyboard through a powered
@@ -64,6 +64,6 @@ endif()
 set_property(SOURCE ${PARROTCART_SDK}/sdplayer/fsro.c TARGET_DIRECTORY atari_8_bit APPEND PROPERTY COMPILE_OPTIONS -Os)
 
 # The plugin (docs/plugin-rules.md). HEAP: the core and fmemopen() use malloc.
-cvcart_plugin(atari_8_bit ID parrotcart.atari8 NAME "Atari 8-bit" VERSION 0.2.0 BY "Parrot Cart"
+cvcart_plugin(atari_8_bit ID parrotcart.atari8 NAME "Atari 8-bit" VERSION 0.2.1 BY "Parrot Cart"
               ICON src/icon.txt README README.md FILE ATARI8.CVP HEAP
               HOME /ATARI8 OPENS .xex .com .exe .atr .xfd .car .a52 .fuji FILE_ICON src/file_icon.txt)

@@ -40,7 +40,7 @@ autoconf).
 | `memory.c` | with `A8_ROM_POOL`, `MEMORY_mem` is the platform's (`src/a8roms.c`) and `MEMORY_GetCharset` reads the 5200 OS through `SYSROM_roms` |
 | `pokey.c`, `pokey.h` | with `A8_SPARE_RAM`, the 17-bit noise table (16 KB) is in memory the plugin gives (`POKEY_poly17_lookup`) |
 | `memory.c`, `memory.h` | with `A8_SPARE_RAM`, the XL's MapRAM (2 KB) is in memory the plugin gives (`MEMORY_A8_PlaceMapRAM()`, in the PSRAM) instead of `malloc`, and isn't freed |
-| `sio.c`, `sio.h` | with `A8_FUJINET`, devices `$70` to `$78` (the FujiNet) go to the plugin's `src/a8fuji.c`: through the SIO patch (`A8_FujiSIOV()`: the 6502 stays at `$E459`, one call a line, until the answer is in) and through the serial port's own path (`Fuji_Command_Frame()`, the data frame both ways, and `SIO_A8_Hold()` while the answer isn't ready) |
+| `sio.c`, `sio.h` | with `A8_FUJINET`, devices `$70` to `$78` (the FujiNet) and `$45` (its clock) go to the plugin's `src/a8fuji.c`: through the SIO patch (`A8_FujiSIOV()`: the 6502 stays at `$E459`, one call a line, until the answer is in) and through the serial port's own path (`Fuji_Command_Frame()`, the data frame both ways, and `SIO_A8_Hold()` while the answer isn't ready) |
 | `pokey.c` | with `A8_FUJINET`, a byte for the serial port waits a line while `SIO_A8_Hold()` says the FujiNet's answer isn't ready |
 | `config.h` | `A8_FUJINET` and `A8_HELP` (0) |
 | `atari.c`, `antic.c`, `artifact.c`, `cartridge.c`, `cassette.c`, `input.c`, `screen.c`, `sysrom.c` | each `-help` branch is `if (A8_HELP && ...)`, so with `A8_HELP` 0 its text is left out (about 4.7 KB of RAM: the plugin has no command line to ask for it) |

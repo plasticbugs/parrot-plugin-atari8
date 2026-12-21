@@ -195,12 +195,12 @@ static int ExpectedBytes = 0;
 int NetSIO_GetByte(void);
 #endif
 #ifdef A8_FUJINET
-/* Parrot Cart (A8_FUJINET): a FujiNet's own devices, $70 (the FujiNet) and
-   $71-$78 (N1: to N8:), answer through the platform (A8_Fuji* in sio.h),
+/* Parrot Cart (A8_FUJINET): a FujiNet's own devices, $70 (the FujiNet),
+   $71-$78 (N1: to N8:) and $45 (its clock), answer through the platform (A8_Fuji* in sio.h),
    by the SIO patch and on the serial port alike. fuji_wait: the answer
    after the ACK isn't ready yet, so POKEY holds the next byte back
    (SIO_A8_Hold). */
-#define FUJI_DEVICE(d) ((d) >= 0x70 && (d) <= 0x78)
+#define FUJI_DEVICE(d) (((d) >= 0x70 && (d) <= 0x78) || (d) == 0x45)
 static int fuji_wait = 0;
 #endif
 

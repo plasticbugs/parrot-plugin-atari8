@@ -383,8 +383,24 @@ s.serve_forever()' "$out/fn-echo-port" &
     fn_echo_pid=$!
     python3 -I "$kit/test/wifi/tnfsserv.py" "$out/fn-tnfs" "$out/fn-tnfs-port" &
     fn_tnfs_pid=$!
-    i=0; while { [ ! -s "$out/fn-echo-port" ] || [ ! -s "$out/fn-tnfs-port" ]; } && [ $i -lt 100 ]; do i=$((i + 1)); sleep 0.1; done
-    fn_echo=$(cat "$out/fn-echo-port") fn_tnfs=$(cat "$out/fn-tnfs-port")
+    # a time server (SNTP) on 127.0.0.1 whose time is test/fujitest.py's NTP_TIME
+    rm -f "$out/fn-ntp-port"
+    python3 -I -c '
+import calendar, socket, struct, sys
+sys.path.insert(0, sys.argv[2])
+from fujitest import NTP_TIME
+t = calendar.timegm(NTP_TIME + (0, 0, 0)) + 2208988800
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+s.bind(("127.0.0.1", 0))
+open(sys.argv[1], "w").write(str(s.getsockname()[1]))
+while True:
+    d, a = s.recvfrom(512)
+    if len(d) >= 48 and d[0] & 7 == 3:
+        s.sendto(bytes([0x24, 2, 6, 0xEC]) + bytes(8) + b"PRRT" + struct.pack(">II", t, 0) + d[40:48]
+                 + struct.pack(">IIII", t, 0, t, 0), a)' "$out/fn-ntp-port" "$kit/test" &
+    fn_ntp_pid=$!
+    i=0; while { [ ! -s "$out/fn-echo-port" ] || [ ! -s "$out/fn-tnfs-port" ] || [ ! -s "$out/fn-ntp-port" ]; } && [ $i -lt 100 ]; do i=$((i + 1)); sleep 0.1; done
+    fn_echo=$(cat "$out/fn-echo-port") fn_tnfs=$(cat "$out/fn-tnfs-port") fn_ntp=$(cat "$out/fn-ntp-port")
     # the saved network (test/wifi/model/core/pw_creds.h): ParrotNet, parrot123
     python3 -I -c '
 import sys
@@ -399,7 +415,8 @@ open(sys.argv[1], "wb").write(r + bytes([c & 255, c >> 8]))' "$out/fn-creds"
     fn_here=$(pwd)
     cd "$out"                   # (a socket's path must be short: fn.sock here)
     rm -f fn.sock
-    "$fn_model" --socket fn.sock --join-ms 30 --creds fn-creds --log fn-model.log >/dev/null 2>&1 &
+    # shellcheck disable=SC2086
+    "$fn_model" --socket fn.sock --join-ms 30 --creds fn-creds --log fn-model.log ${fn_allow:-} >/dev/null 2>&1 &
     fn_model_pid=$!
     i=0; while [ ! -S fn.sock ] && [ $i -lt 100 ]; do i=$((i + 1)); sleep 0.05; done
     export PC_NET=fn.sock
@@ -407,13 +424,15 @@ open(sys.argv[1], "wb").write(r + bytes([c & 255, c >> 8]))' "$out/fn-creds"
 fuji_net_stop() {
     unset PC_NET
     [ -n "$fn_model" ] || return 0
-    kill "$fn_model_pid" "$fn_echo_pid" "$fn_tnfs_pid" 2>/dev/null || true
-    wait "$fn_model_pid" "$fn_echo_pid" "$fn_tnfs_pid" 2>/dev/null || true
+    kill "$fn_model_pid" "$fn_echo_pid" "$fn_tnfs_pid" "$fn_ntp_pid" 2>/dev/null || true
+    wait "$fn_model_pid" "$fn_echo_pid" "$fn_tnfs_pid" "$fn_ntp_pid" 2>/dev/null || true
     cd "$fn_here"
 }
 # test/fujitest.py's program, opened from the card, on the network above:
 # an app key written and read back, N1: opened to the echo server, written
-# and read back, and a command the FujiNet doesn't know, NAKed. All right:
+# and read back, a command the FujiNet doesn't know, NAKed, and the clock,
+# from the time server above in fnconfig.ini's zone and in one the program
+# sets. All right:
 # its tone of AUDF 36 (psg 82 08). The key is then in
 # /FujiNet/Settings/12340102.key, and the plugin has made the FujiNet entry
 # in /ATARI8 (CONFIG is on the card). nopatch: through the serial port,
@@ -425,10 +444,10 @@ fuji_keys() {   # fuji_keys NAME [nopatch]
     if [ -z "$fn_model" ]; then
         echo "$name"; echo "  FAIL: test/wifi/build.sh didn't build the adapter's model"; status=1; return
     fi
-    python3 -I "$kit/test/fujitest.py" "$out/fuji" "$fn_echo"
+    NTP_PORT=$fn_ntp python3 -I "$kit/test/fujitest.py" "$out/fuji" "$fn_echo"
     printf 'CONFIG stand-in\n' > "$out/fuji/autorun.atr"
     card "MS-DOS FAT32:MBRSPUD:$name" "$out/fuji/fujitest.xex=/ATARI8/FUJITEST.XEX" \
-        "$out/fuji/autorun.atr=/FujiNet/Atari 800/autorun.atr"
+        "$out/fuji/autorun.atr=/FujiNet/Atari 800/autorun.atr" "$out/fuji/fnconfig.ini=/FujiNet/Settings/fnconfig.ini"
     [ "${2:-}" = nopatch ] && export A8_NOPATCH=1
     # shellcheck disable=SC2086
     PC_CARD=$out/card-$name.cdr PC_OPEN="/ATARI8/FUJITEST.XEX" PC_END=6000 PC_SCRIPT="5500:snap=done" \
@@ -515,6 +534,59 @@ if wanted atari8-fujinet-host; then
         # shellcheck disable=SC2086
         PC_CARD=$out/card-fujioffline.cdr PC_OPEN="/ATARI8/HOSTTEST.XEX" PC_END=4000 \
             run atari8-fujinet-offline "$kit/src" $a8opts 'note "HOSTTEST.XEX XL 60/s' 'psg 82 08 91' '!crashed|Won.t|Can.t' 'back to the menu'
+    fi
+fi
+# FujiNet's lobby, live (A8_FUJINET_LIVE=1, and A8_FUJINET_CONFIG): first
+# host 3, apps.irata.online, in CONFIG: "(can't list this server yet)".
+# Then CONFIG's L (boot mode 2) fetches /ATARI/_lobby.xex from
+# tnfs.fujinet.online and boots it; the name PARROTTE goes in its app key;
+# it lists the games from lobby.fujinet.online; RETURN on the first game,
+# RETURN on its first table: the lobby fetches the game's program from its
+# TNFS server (allowed: tnfs.fujinet.online and apps.irata.online), and the
+# Atari boots it, up to the game's own screen. Reads only (TNFS reads,
+# HTTP GETs). The model doesn't let the game reach its server, so it can't
+# join a room. Pictures: hosts, server, games, tables, game.
+if wanted atari8-fujinet-lobby; then
+    if [ -z "${A8_FUJINET_LIVE:-}" ] || [ -z "${A8_FUJINET_CONFIG:-}" ] || [ ! -f "$A8_FUJINET_CONFIG" ]; then
+        echo "atari8-fujinet-lobby"; echo "  (skipped: it needs A8_FUJINET_LIVE=1, for the internet, and A8_FUJINET_CONFIG)"
+    else
+        mkdir -p "$out/fn-tnfs" "$out/fuji"
+        printf 'FujiNet\r\n' > "$out/fuji/entry"
+        rm -f "$out/fn-model.log"
+        fn_allow="--allow tnfs.fujinet.online --allow lobby.fujinet.online --allow apps.irata.online"
+        fuji_net_start
+        fn_allow=
+        if [ -z "$fn_model" ]; then
+            echo "atari8-fujinet-lobby"; echo "  FAIL: test/wifi/build.sh didn't build the adapter's model"; status=1
+        else
+            card "MS-DOS FAT32:MBRSPUD:fujilobby" "$A8_FUJINET_CONFIG=/FujiNet/Atari 800/autorun.atr" \
+                "$out/fuji/entry=/ATARI8/(FujiNet).fuji"
+            # keys (USB HID): 51 down, 28 RETURN, 29 ESC, 0F L, 1C Y; the name in capitals (mods=02, shift)
+            k() { printf '%s:keydown=%s %s:keyup=%s ' "$1" "$2" $(($1 + 60)) "$2"; }
+            sc="4000:snap=hosts $(k 4500 51)$(k 5000 51)$(k 5500 28)8000:snap=server $(k 9000 29)"
+            sc="${sc}$(k 10000 0F)$(k 11000 1C)$(k 11500 28)16900:mods=02 "
+            t=17000; for c in 13 04 15 15 12 17 17 08; do sc="${sc}$(k $t $c)"; t=$((t + 200)); done
+            sc="${sc}18700:mods=0 $(k 18800 28)25000:snap=games $(k 26000 28)31000:snap=tables $(k 32000 28)"
+            sc="${sc}60000:snap=game"
+            sc=$(printf '%s\n' $sc | sort -n | tr '\n' ' ')
+            # shellcheck disable=SC2086
+            PC_REALTIME=1 PC_CARD=$out/card-fujilobby.cdr PC_OPEN="/ATARI8/(FujiNet).fuji" PC_END=61000 PC_SCRIPT="$sc" \
+                run atari8-fujinet-lobby "$kit/src" $a8opts 'note "FujiNet XL 60/s' '!crashed|Won.t|Can.t' 'back to the menu'
+        fi
+        fuji_net_stop
+        if [ -n "$fn_model" ]; then
+            log=$out/fn-model.log
+            log_check "$log" 'tnfs apps.irata.online:16384 /$' 'tnfs tnfs.fujinet.online:16384 /ATARI/_lobby.xex' \
+                'open mode 12, translation 0: https://lobby.fujinet.online/games\?bin=1&platform=atari' \
+                '!fuji N[1-8]: open mode [0-9]+, translation [0-9]+: [A-Za-z]+://[^lL]' || status=1
+            game=$(sed -n 's/^ *[0-9.]* tnfs \([^ ]*\) \(.*\)$/\1\2/p' "$log" | grep -v '_lobby.xex$' | grep -v ':16384/$' | tail -1)
+            if [ -n "$game" ] && [ "$(grep -c 'get: OK' "$log")" -ge 2 ]; then echo "  the lobby started the game: $game"
+            else echo "  FAIL: the lobby didn't fetch a game"; status=1; fi
+            name=$(card_file fujilobby /FujiNet/Settings/00010100.key)
+            if [ "$name" = PARROTTE ]; then echo "  the lobby's name on the card: $name"
+            else echo "  FAIL: the lobby's name on the card: \"$name\""; status=1; fi
+            fsck_card fujilobby "MS-DOS FAT32" quiet || status=1
+        fi
     fi
 fi
 

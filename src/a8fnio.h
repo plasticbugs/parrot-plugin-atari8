@@ -7,7 +7,7 @@
 //                   is): a host is a TNFS server, fnio_stat cvnet_stat() of
 //                   a tnfs:// URL and fnio_get cvnet_get() of one, and a
 //                   network unit is the adapter's (cvnet_fuji()). fnio_dir
-//                   has no adapter call (the kit's TNFS can't list a folder).
+//                   answers FNIO_NOLIST until the kit's TNFS lists folders.
 //   a8fnio_local.c  stand-ins, for a build without NET: a host is a folder
 //                   on the card, /FujiNet/Hosts/<host name>/, and a network
 //                   unit echoes what it is sent.
@@ -26,6 +26,7 @@ enum {
     FNIO_ERR = -1,          // the host said no, or the request failed
     FNIO_NONE = -2,         // no such file or folder (or past a folder's last entry)
     FNIO_OFFLINE = -3,      // the host can't be reached: no adapter, no Wi-Fi, no answer
+    FNIO_NOLIST = -4,       // fnio_dir: this way to the host can't list a folder
 };
 
 // ---- hosts (TNFS servers) ---------------------------------------------------------
@@ -49,7 +50,9 @@ int fnio_stat(const char *host, const char *path, fnio_stat_t *st);
 // The whole file into to, max bytes at most: FNIO_OK with *got its size
 int fnio_get(const char *host, const char *path, uint8_t *to, uint32_t max, uint32_t *got);
 // Entry k (from 0) of a folder, in the host's own order: FNIO_NONE past the last.
-// Asking for k + 1 after k is the quick way through.
+// Asking for k + 1 after k is the quick way through. FNIO_NOLIST: the host
+// is there but can't be listed this way (the FujiNet then lists the disks
+// from it that it has kept on the card).
 int fnio_dir(const char *host, const char *path, uint32_t k, fnio_ent_t *e);
 
 // ---- network units (N1: to N8:) ----------------------------------------------------

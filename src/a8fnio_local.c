@@ -46,8 +46,7 @@ uint32_t fnio_size(void) { return sizeof(local_t); }
 
 // "/FujiNet/Hosts/<host><path>", or NULL if it won't fit
 static const char *where(const char *host, const char *path) {
-    if (path[0] != '/') path = "/";
-    const int n = snprintf(L->path, sizeof L->path, "/FujiNet/Hosts/%s%s", host, path);
+    const int n = snprintf(L->path, sizeof L->path, "/FujiNet/Hosts/%s%s%s", host, path[0] == '/' ? "" : "/", path);
     if (n <= 0 || n >= (int)sizeof L->path) return NULL;
     size_t k = strlen(L->path);
     if (k > 1 && L->path[k - 1] == '/') L->path[k - 1] = 0;

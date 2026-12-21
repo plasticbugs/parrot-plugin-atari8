@@ -43,6 +43,7 @@
 #include "memory.h"
 #include "sio.h"
 
+#include "a8clock.h"
 #include "a8files.h"
 #include "a8fnio.h"
 #include "a8fuji.h"
@@ -91,6 +92,8 @@ typedef struct {
     disk_job_t dj;
     fnio_ent_t de;                  // a server's folder entry
     char filter[64];                // OPEN_DIRECTORY's ("*.atr")
+    char tz[64], alt_tz[64];        // the clock's time zones: the settings', and one a program set
+    char sntp[64];                  // the time server
     fs_dir_t dir;                   // an SD folder being listed
     struct {
         uint32_t name, size;
@@ -340,7 +343,8 @@ static int get_step(bool timed) {
 // FujiNet's own fnconfig.ini, the parts this FujiNet has:
 //   [Host1] name=SD        the host slots, 1 to 8
 //   [Mount1] hostslot=1 mode=1 path=/ATARI8/Jumpman.atr size=... mtime=...
-//   [General] boot_mode=0
+//   [General] boot_mode=0 timezone=PST8PDT,M3.2.0,M11.1.0
+//   [Network] sntpserver=pool.ntp.org
 #define INI A8FN_SETTINGS "/fnconfig.ini"
 
 static void defaults(void) {
@@ -356,6 +360,8 @@ static void defaults(void) {
     }
     memset(F->prefix, 0, sizeof F->prefix);
     boot_mode = 0;
+    F->tz[0] = F->alt_tz[0] = 0;
+    strcpy(F->sntp, "pool.ntp.org");
 }
 
 static uint32_t num(const char *s) {           // a number, as the settings write them
@@ -372,7 +378,7 @@ static int ini_section(const char *line, const char *what) {
 }
 
 static void parse(void) {
-    int sect = 0, k = 0;    // 1 a host, 2 a mount, 3 general; k: its number from 0
+    int sect = 0, k = 0;    // 1 a host, 2 a mount, 3 general, 4 network; k: its number from 0
     char *p = F->ini, *end = F->ini + INI_SIZE - 1;
     *end = 0;
     while (p < end && *p) {
@@ -384,6 +390,7 @@ static void parse(void) {
         if ((n = ini_section(p, "[Host")) && n <= HOSTS) sect = 1, k = n - 1;
         else if ((n = ini_section(p, "[Mount")) && n <= DISKS) sect = 2, k = n - 1;
         else if (!strcmp(p, "[General]")) sect = 3;
+        else if (!strcmp(p, "[Network]")) sect = 4;
         else if (p[0] == '[') sect = 0;
         else {
             char *eq = strchr(p, '=');
@@ -398,6 +405,8 @@ static void parse(void) {
                 else if (sect == 2 && !strcmp(p, "size")) F->msize[k] = x;
                 else if (sect == 2 && !strcmp(p, "mtime")) F->mtime[k] = x;
                 else if (sect == 3 && !strcmp(p, "boot_mode")) boot_mode = (uint8_t)x;
+                else if (sect == 3 && !strcmp(p, "timezone")) snprintf(F->tz, sizeof F->tz, "%.63s", v);
+                else if (sect == 4 && !strcmp(p, "sntpserver") && v[0]) snprintf(F->sntp, sizeof F->sntp, "%.63s", v);
             }
         }
         if (!nl) break;
@@ -408,7 +417,8 @@ static void parse(void) {
 static void load_settings(void) {
     defaults();
     uint32_t size;
-    if (!get_begin(INI, &size) || size != INI_SIZE) return;
+    if (!get_begin(INI, &size) || !size || size > INI_SIZE) return;     // (one edited on a computer: any size)
+    memset(F->ini, 0, INI_SIZE);
     get.dst = (uint8_t *)F->ini;
     if (get_step(false) == 1) parse();
 }
@@ -421,7 +431,9 @@ static bool save_settings(void) {
         p += snprintf(p, end - p, "[Mount%d]\nhostslot=%d\nmode=%d\npath=%s\nsize=%lu\nmtime=%lu\n", i + 1,
                       F->shost[i] == NO_HOST ? 0 : F->shost[i] + 1, F->smode[i], F->path[i],
                       (unsigned long)F->msize[i], (unsigned long)F->mtime[i]);
-    if (p < end) p += snprintf(p, end - p, "[General]\nboot_mode=%d\n", boot_mode);
+    if (p < end)
+        p += snprintf(p, end - p, "[General]\nboot_mode=%d\ntimezone=%s\n[Network]\nsntpserver=%s\n", boot_mode, F->tz,
+                      F->sntp);
     if (p >= end) return false;
     memset(p, '\n', (size_t)(end - p));     // the file's size stays INI_SIZE
     return put_file(INI, F->ini, INI_SIZE);
@@ -472,6 +484,7 @@ static void adapter_config(uint8_t *o, bool extended) {
 // ---- the commands ------------------------------------------------------------------
 #define AUX  0xFFFF                 // the data frame: aux1 + 256 * aux2 bytes
 #define AUX1 0xFFFE                 // aux1 bytes
+#define TZLEN 0xFFFD                // the time zone's length and its 0
 enum { QUICK, SLOW };               // at once, in the 6502's frame; or by the main loop
 typedef struct {
     uint8_t cmd, dir;
@@ -535,6 +548,23 @@ static const cmd_t NET[] = {
     {'?', 0x40, 1, QUICK},          // NET_HSIO_INDEX
 };
 
+// $45, the clock (fujiClock.cpp, as the Atari has it: aux1 1 asks for the
+// time in the zone a program set)
+static const cmd_t CLOCK[] = {
+    {0x93, 0x40, 6, SLOW},          // GETTIME: APETIME's 6 bytes
+    {0x9A, 0x40, 6, SLOW},          // GETTZTIME: the same, in the zone a program set
+    {'T', 0x40, 7, SLOW},           // the simple 7 bytes
+    {'M', 0x40, 8, SLOW},           // ... and hundredths
+    {'P', 0x40, 4, SLOW},           // ProDOS
+    {'S', 0x40, 19, SLOW},          // Apple III SOS
+    {'I', 0x40, 25, SLOW},          // ISO 8601, local
+    {'Z', 0x40, 25, SLOW},          // ISO 8601, UTC
+    {'L', 0x40, 1, QUICK},          // the time zone's length
+    {'G', 0x40, TZLEN, QUICK},      // the time zone
+    {0x99, 0x80, AUX, QUICK},       // SETTZ: a program's zone, until the Atari restarts
+    {'t', 0x80, AUX, SLOW},         // the settings' zone
+};
+
 static const cmd_t *find(const cmd_t *t, int n, int cmd) {
     for (int i = 0; i < n; i++)
         if (t[i].cmd == cmd) return &t[i];
@@ -560,7 +590,7 @@ static void device_slots(uint8_t *o) {
 }
 
 // ---- folders --------------------------------------------------------------------------
-static int dir_n, dir_pos;
+static int dir_n, dir_pos, dir_first;     // dir_first: entries before it (a note) stay first
 static bool dir_open;
 static uint32_t names_at;
 #define filter (F->filter)
@@ -580,8 +610,8 @@ static bool glob(const char *p, const char *s) {        // * and ?, in any case
 }
 
 static void dir_add(const char *name, uint32_t size, bool is_dir) {
-    if (name[0] == '.' || dir_n >= DIRMAX) return;
-    if (!is_dir && filter[0] && !glob(filter, name)) return;
+    if (dir_n >= DIRMAX || (dir_n >= dir_first && name[0] == '.')) return;
+    if (!is_dir && dir_n >= dir_first && filter[0] && !glob(filter, name)) return;
     const size_t n = strlen(name) + 1;
     if (names_at + n > DIRNAMES) return;
     memcpy(F->names + names_at, name, n);
@@ -593,17 +623,24 @@ static void dir_add(const char *name, uint32_t size, bool is_dir) {
     names_at += (uint32_t)n;
 }
 
+// A line before the entries, for CONFIG to show: why the folder is what it is
+static void dir_note(const char *text) {
+    dir_first = DIRMAX;                     // (not filtered)
+    dir_add(text, 0, false);
+    dir_first = dir_n;
+}
+
 static int dir_cmp(int x, int y) {                      // folders first, then by name in any case
     if (F->ent[x].dir != F->ent[y].dir) return F->ent[x].dir ? -1 : 1;
     return strcasecmp(F->names + F->ent[x].name, F->names + F->ent[y].name);
 }
 
 static void dir_sort(void) {                            // a Shell sort (qsort is 1.6 KB of RAM)
-    for (int gap = dir_n / 2; gap > 0; gap = gap == 2 ? 1 : gap * 5 / 11) {
-        for (int i = gap; i < dir_n; i++) {
+    for (int gap = (dir_n - dir_first) / 2; gap > 0; gap = gap == 2 ? 1 : gap * 5 / 11) {
+        for (int i = dir_first + gap; i < dir_n; i++) {
             const uint16_t v = F->ord[i];
             int j = i;
-            for (; j >= gap && dir_cmp(F->ord[j - gap], v) > 0; j -= gap) F->ord[j] = F->ord[j - gap];
+            for (; j >= dir_first + gap && dir_cmp(F->ord[j - gap], v) > 0; j -= gap) F->ord[j] = F->ord[j - gap];
             F->ord[j] = v;
         }
     }
@@ -664,6 +701,15 @@ enum { DJ_START, DJ_CARD, DJ_DOWNLOAD, DJ_SAVE, DJ_MOUNT };
 
 static bool is_sd(const char *host) { return !host || !strcasecmp(host, "SD"); }
 
+// Where a server's file (or folder) is kept on the card: its folder is the
+// host's name, with what a card's names can't have, such as the colon
+// before a port, as _
+static void copy_of(char *out, size_t size, const char *host, const char *path) {
+    snprintf(out, size, A8FN_DISKS "/%.31s%s%.255s", host, path[0] == '/' ? "" : "/", path);
+    for (char *c = out + sizeof A8FN_DISKS; *c && *c != '/'; c++)
+        if (strchr("\"*:<>?\\|", *c) || (unsigned char)*c < ' ') *c = '_';
+}
+
 static void disk_begin(int d, int slot, const char *host, const char *path, bool config) {
     memset(&dj, 0, sizeof dj);
     dj.d = d;
@@ -686,11 +732,7 @@ static int disk_step(void) {
             return 0;
         }
         // a server's: is the copy on the card the file the server has now?
-        // (its folder is the host's name, with what a card's names can't
-        // have, such as the colon before a port, as _)
-        snprintf(dj.copy, sizeof dj.copy, A8FN_DISKS "/%.31s%s%.255s", dj.host, dj.path[0] == '/' ? "" : "/", dj.path);
-        for (char *c = dj.copy + sizeof A8FN_DISKS; *c && *c != '/'; c++)
-            if (strchr("\"*:<>?\\|", *c) || (unsigned char)*c < ' ') *c = '_';
+        copy_of(dj.copy, sizeof dj.copy, dj.host, dj.path);
         fs_file_t e;
         dj.have_copy = card() && fs_find(&F->fs, dj.copy, &e) == FS_OK && !e.is_dir;
         dj.copy_size = dj.have_copy ? (uint32_t)e.size : 0;
@@ -792,6 +834,39 @@ static uint32_t rnd(void) {
     return seed;
 }
 
+static uint8_t units_open;          // the N: units the Atari has open ($71: bit 0)
+
+// A unit the Atari isn't using, for the clock's time server (N8: first)
+static uint8_t free_unit(void) {
+    for (int u = 7; u >= 0; u--)
+        if (!(units_open & 1u << u)) return (uint8_t)(0x71 + u);
+    return 0;
+}
+
+static int clock_run(void) {
+    uint8_t *io = F->io;
+    switch (rq.cmd) {
+    case 0x99:
+    case 't': {
+        char *tz = rq.cmd == 't' ? F->tz : F->alt_tz;
+        const size_t n = rq.len < 63 ? rq.len : 63;
+        memcpy(tz, io, n);
+        tz[n] = 0;
+        for (char *c = tz; *c; c++)
+            if (*c < 0x20 || *c > 0x7E) *c = 0;
+        return rq.cmd == 't' && !save_settings() ? 'E' : 'C';
+    }
+    case 'L': io[0] = (uint8_t)(strlen(F->tz[0] ? F->tz : "UTC") + 1); return 'C';
+    case 'G': snprintf((char *)io, rq.len, "%s", F->tz[0] ? F->tz : "UTC"); return 'C';
+    }
+    const int r = a8clock_sync(free_unit(), F->sntp, rq.step == 0);
+    rq.step = 1;
+    if (r == 0) return 0;
+    if (r < 0) return 'E';
+    const char *tz = (rq.cmd == 0x9A || rq.aux1 == 1) && F->alt_tz[0] ? F->alt_tz : F->tz;
+    return a8clock_format(rq.cmd, tz, io, rq.len) ? 'C' : 'E';
+}
+
 static const char *host_of(int hs) { return hs >= 0 && hs < HOSTS && F->host[hs][0] ? F->host[hs] : NULL; }
 
 // The command in rq, with its data frame in F->io: 0 not done yet, else
@@ -799,6 +874,7 @@ static const char *host_of(int hs) { return hs >= 0 && hs < HOSTS && F->host[hs]
 static int run(void) {
     uint8_t *io = F->io;
     const int a1 = rq.aux1, a2 = rq.aux2;
+    if (rq.dev == 0x45) return clock_run();
     if (rq.dev != 0x70) {                                   // N1: to N8:
         if (rq.cmd == 0xFF) {
             const cmd_t *c = find(NET, sizeof NET / sizeof NET[0], a1);
@@ -815,6 +891,9 @@ static int run(void) {
         const int r = fnio_net(rq.dev, rq.cmd, rq.aux1, rq.aux2, io, rq.dir == 0x80 ? rq.len : 0, io,
                                rq.dir == 0x40 ? rq.len : 0, &got, &ack, &status);
         if (r == FNIO_BUSY) return 0;
+        const uint8_t bit = (uint8_t)(1u << ((rq.dev - 0x71) & 7));
+        if (rq.cmd == 'O') units_open = r == FNIO_OK && ack && status == 1 ? units_open | bit : units_open & ~bit;
+        if (rq.cmd == 'C') units_open &= (uint8_t)~bit;
         if (rq.dir == 0x40 && got < rq.len) memset(io + got, 0, rq.len - got);
         if (rq.cmd == 'S') return r == FNIO_OK && ack ? 'C' : 'E';       // (its error is in the status's 4th byte)
         return r == FNIO_OK && ack && status == 1 ? 'C' : 'E';
@@ -822,6 +901,7 @@ static int run(void) {
     switch (rq.cmd) {
     case 0xFF:                                              // RESET: as if it had just started
         fnio_reset();
+        units_open = 0;
         dir_open = false;
         ak.creator = 0;
         ak.mode = -1;
@@ -920,33 +1000,53 @@ static int run(void) {
             const size_t k = strlen(F->pa);
             if (k > 1 && F->pa[k - 1] == '/') F->pa[k - 1] = 0;
             dir_open = false;
-            dir_n = dir_pos = 0;
+            dir_n = dir_pos = dir_first = 0;
             names_at = 0;
             rq.k = 0;
             if (is_sd(h) && (!card() || fs_dir_open_path(&F->fs, &F->dir, F->pa) != FS_OK)) return 'E';
-            rq.step = 1;
+            rq.step = is_sd(h) ? 3 : 1;
         }
-        if (rq.step == 1 && !is_sd(h)) {                    // a server's folder: is it there?
+        if (rq.step == 1) {                                 // a server's folder: is it there?
             fnio_stat_t st;
             const int r = fnio_stat(h, F->pa, &st);
             if (r == FNIO_BUSY) return 0;
-            if (r != FNIO_OK || !st.dir) return 'E';
+            if (r == FNIO_OFFLINE || r == FNIO_ERR) {
+                rq.step = 4;                                // out of reach: the disks kept from it
+                dir_note("(server out of reach)");
+            } else {
+                if (r != FNIO_OK || !st.dir) return 'E';
+                rq.step = 2;
+            }
         }
-        rq.step = 2;
-        for (;; rq.k++) {
-            if ((rq.k & 15) == 15 && time_up()) return 0;
-            if (is_sd(h)) {
+        if (rq.step == 2) {                                 // its entries
+            for (;; rq.k++) {
+                if ((rq.k & 15) == 15 && time_up()) return 0;
+                const int r = fnio_dir(h, F->pa, rq.k, &F->de);
+                if (r == FNIO_BUSY) return 0;
+                if (r == FNIO_NONE) break;
+                if (r == FNIO_NOLIST && rq.k == 0) {        // can't be listed: the disks kept from it
+                    rq.step = 4;
+                    dir_note("(can't list this server yet)");
+                    break;
+                }
+                if (r != FNIO_OK) return 'E';
+                dir_add(F->de.name, F->de.size, F->de.dir);
+            }
+        }
+        if (rq.step == 4) {
+            copy_of(F->pb, sizeof F->pb, h, F->pa);
+            const size_t k = strlen(F->pb);
+            if (F->pb[k - 1] == '/') F->pb[k - 1] = 0;
+            rq.step = card() && fs_dir_open_path(&F->fs, &F->dir, F->pb) == FS_OK ? 3 : 5;
+        }
+        if (rq.step == 3) {                                 // a folder on the card
+            for (;; rq.k++) {
+                if ((rq.k & 15) == 15 && time_up()) return 0;
                 fs_file_t e;
                 const int r = fs_dir_next(&F->fs, &F->dir, &e);
                 if (r < 0) return 'E';
                 if (r == 0) break;
                 if (!(e.attr & (FS_A_HIDDEN | FS_A_SYSTEM))) dir_add(F->dir.lname, (uint32_t)e.size, e.is_dir);
-            } else {
-                const int r = fnio_dir(h, F->pa, rq.k, &F->de);
-                if (r == FNIO_BUSY) return 0;
-                if (r == FNIO_NONE) break;
-                if (r != FNIO_OK) return 'E';
-                dir_add(F->de.name, F->de.size, F->de.dir);
             }
         }
         dir_sort();
@@ -1082,8 +1182,9 @@ static void finish(int r) {
 
 // ---- atari800's side (sio.h) -------------------------------------------------------
 int A8_FujiAccept(int dev, int cmd, int aux1, int aux2, int *dir, int *len) {
-    const cmd_t *c = dev == 0x70 ? find(FUJI, sizeof FUJI / sizeof FUJI[0], cmd)
-                                 : find(NET, sizeof NET / sizeof NET[0], cmd);
+    const cmd_t *c = dev == 0x70   ? find(FUJI, sizeof FUJI / sizeof FUJI[0], cmd)
+                     : dev == 0x45 ? find(CLOCK, sizeof CLOCK / sizeof CLOCK[0], cmd)
+                                   : find(NET, sizeof NET / sizeof NET[0], cmd);
     if (rq.state == R_RUN) fnio_cancel();
     rq.state = R_IDLE;
     if (!c || !F) {
@@ -1091,6 +1192,7 @@ int A8_FujiAccept(int dev, int cmd, int aux1, int aux2, int *dir, int *len) {
         return 'N';
     }
     int n = c->len == AUX ? aux1 | aux2 << 8 : c->len == AUX1 ? aux1 : c->len;
+    if (c->len == TZLEN) n = (int)strlen(F->tz[0] ? F->tz : "UTC") + 1;
     if (n > IO_MAX || (c->len == AUX1 && n == 0)) return 'N';
     rq.dev = (uint8_t)dev;
     rq.cmd = (uint8_t)cmd;
@@ -1145,7 +1247,7 @@ int A8_FujiSIOV(int dev, int cmd) {
         int dir, len;
         if (A8_FujiAccept(dev, cmd, aux1, aux2, &dir, &len) != 'A') {
             // N: commands this table doesn't know go to the unit as the DCB has them
-            if (dev == 0x70 || !F || !(dstats & 0xC0) || (dstats & 0xC0) == 0xC0 || sv.dbyt > IO_MAX) return 'N';
+            if (dev == 0x70 || dev == 0x45 || !F || !(dstats & 0xC0) || (dstats & 0xC0) == 0xC0 || sv.dbyt > IO_MAX) return 'N';
             rq.dev = (uint8_t)dev, rq.cmd = (uint8_t)cmd, rq.aux1 = (uint8_t)aux1, rq.aux2 = (uint8_t)aux2;
             rq.dir = (uint8_t)(dstats & 0xC0);
             rq.len = sv.dbyt;
@@ -1225,8 +1327,14 @@ void a8fuji_poll(uint32_t end) {
 bool a8fuji_busy(void) { return F && rq.state == R_RUN; }
 
 void a8fuji_reset(bool cold) {
-    if (cold) fnio_reset();
-    else if (rq.state == R_RUN) fnio_cancel();
+    if (!F) return;
+    if (cold) {
+        fnio_reset();
+        units_open = 0;
+        F->alt_tz[0] = 0;
+    } else if (rq.state == R_RUN) {
+        fnio_cancel();
+    }
     rq.state = R_IDLE;
     sv.busy = false;
 }

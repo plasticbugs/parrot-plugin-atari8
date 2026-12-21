@@ -16,7 +16,7 @@
 // The adapter's limits: a FUJI payload is 320 bytes at most and an answer
 // 1,022, so a longer WRITE or READ goes as several transactions; TNFS is
 // STAT and GET only, so a server's folder can't be listed (fnio_dir says
-// so with FNIO_ERR).
+// so with FNIO_NOLIST, until the kit has a call for it).
 #include "cvusb.h"
 #if CVUSB_NET
 #include <stdio.h>
@@ -62,9 +62,10 @@ static int can(uint16_t feature) {
     return w.state == CVNET_WIFI_ONLINE ? FNIO_OK : w.state == CVNET_WIFI_JOINING ? FNIO_BUSY : FNIO_OFFLINE;
 }
 
+// (a path from the server's top, with its / or without, as FujiNet's lobby
+// gives them: "fujiblast/atari/fujiblst.atr")
 static bool url_of(const char *host, const char *path, char *out, size_t size) {
-    if (path[0] != '/') path = "/";
-    const int n = snprintf(out, size, "tnfs://%s%s", host, path);
+    const int n = snprintf(out, size, "tnfs://%s%s%s", host, path[0] == '/' ? "" : "/", path);
     return n > 0 && n < (int)size;
 }
 
@@ -166,9 +167,11 @@ int fnio_get(const char *host, const char *path, uint8_t *to, uint32_t max, uint
     return FNIO_OK;
 }
 
+// (When the kit's TNFS lists a folder, entry k comes from it here, and an
+// adapter too old for it answers FNIO_NOLIST, as this does now.)
 int fnio_dir(const char *host, const char *path, uint32_t k, fnio_ent_t *e) {
     (void)host, (void)path, (void)k, (void)e;
-    return FNIO_ERR;                // (the adapter's TNFS can't list a folder)
+    return FNIO_NOLIST;
 }
 
 // ---- N1: to N8: -------------------------------------------------------------------

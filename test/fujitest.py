@@ -10,18 +10,28 @@
 #                     echo server (N:TCP://127.0.0.1:ECHO_PORT/), written,
 #                     its status read until the echo is there, read and
 #                     closed, and a command the FujiNet doesn't know, which
-#                     must be NAKed (DSTATS 139). All right: a green screen
+#                     must be NAKed (DSTATS 139). Then the clock ($45), its
+#                     time from the time server test/run.sh starts (NTP_TIME
+#                     below, UTC) in fnconfig.ini's zone (NTP_ZONE), and in
+#                     one the program sets. All right: a green screen
 #                     and a tone of AUDF 36. A step that went wrong: a red
-#                     screen and a tone of AUDF 100 + 8 * the step (1 to 10).
+#                     screen and a tone of AUDF 100 + 8 * the step (1 to 16).
 #   DIR/hosttest.xex  a disk from a server: host slot 2 set to HOST (a TNFS
 #                     server, "127.0.0.1:PORT"), /ATARI/FNTEST.ATR from it
 #                     set in D2's slot and mounted, its first sector read
-#                     through D2, and D2's slot read back. The same tones.
+#                     through D2, and D2's slot read back; then the
+#                     server's /ATARI/ folder: a note first (it can't be
+#                     listed, or it's out of reach), then FNTEST.ATR, the
+#                     copy kept on the card. The same tones.
 #
 # The app key is creator $1234, app 1, key 2: the plugin keeps it in
 # /FujiNet/Settings/12340102.key, "HELLO PARROT".
 import os
 import sys
+
+NTP_TIME = (2026, 12, 21, 12, 34, 56)           # the test's time server's time, UTC
+NTP_ZONE = 'PST8PDT,M3.2.0,M11.1.0'             # fnconfig.ini's: winter, UTC-8
+ALT_ZONE = 'AEST-10AEDT,M10.1.0,M4.1.0/3'       # a program's: summer, UTC+11
 
 
 class Asm:
@@ -210,12 +220,19 @@ def fuji_program(echo_port):
         ('n_read', (0x71, ord('R'), 0x40, 'nbuf', 6, 6, 0), ('nbuf', b'PARROT'), 1),
         ('n_close', (0x71, ord('C'), 0x00, 'sbuf', 0, 0, 0), None, 1),
         ('unknown', (0x70, 0xAA, 0x00, 'sbuf', 0, 0, 0), None, 139),
+        ('clk_ape', (0x45, 0x93, 0x40, 'tbuf', 6, 0, 0), ('tbuf', bytes([21, 12, 26, 4, 34, 56])), 1),
+        ('clk_iso', (0x45, ord('I'), 0x40, 'ibuf', 25, 0, 0), ('ibuf', b'2026-12-21T04:34:56-0800\0'), 1),
+        ('clk_utc', (0x45, ord('Z'), 0x40, 'ibuf', 25, 0, 0), ('ibuf', b'2026-12-21T12:34:56+0000\0'), 1),
+        ('clk_tzlen', (0x45, ord('L'), 0x40, 'lbuf', 1, 0, 0), ('lbuf', bytes([len(NTP_ZONE) + 1])), 1),
+        ('clk_settz', (0x45, 0x99, 0x80, 'zone', len(ALT_ZONE), len(ALT_ZONE), 0), None, 1),
+        ('clk_alt', (0x45, 0x93, 0x40, 'tbuf', 6, 1, 0), ('tbuf', bytes([21, 12, 26, 23, 34, 56])), 1),
     ]
     data = [('ak_w', [0x34, 0x12, 0x01, 0x02, 0x01, 0x00]),       # creator $1234, app 1, key 2, write
             ('ak_r', [0x34, 0x12, 0x01, 0x02, 0x00, 0x00]),       # ... read
             ('keydata', b'HELLO PARROT'.ljust(64, b'\0')),
             ('echo', b'PARROT'), ('spec', f'N:TCP://127.0.0.1:{echo_port}/'.encode().ljust(256, b'\0')),
-            ('sbuf', bytes(4)), ('nbuf', bytes(6)), ('rbuf', bytes(66))]
+            ('sbuf', bytes(4)), ('nbuf', bytes(6)), ('rbuf', bytes(66)),
+            ('tbuf', bytes(6)), ('ibuf', bytes(25)), ('lbuf', bytes(1)), ('zone', ALT_ZONE.encode())]
     return program(steps, data)
 
 
@@ -229,15 +246,26 @@ def host_program(host):
         ('mount', (0x70, 0xF8, 0x00, 'sec', 0, 1, 1), None, 1),
         ('read_sec', (0x32, ord('R'), 0x40, 'sec', 128, 1, 0), ('sec', bytes([0x00, 0x01, 0x00, 0x07])), 1),
         ('rd_slots', (0x70, 0xF2, 0x40, 'slots', 304, 0, 0), ('slots2', bytes([1, 0x41]) + b'FNTEST.ATR\0'), 1),
+        ('open_dir', (0x70, 0xF7, 0x80, 'dpath', 256, 1, 0), None, 1),
+        ('dir_note', (0x70, 0xF6, 0x40, 'ent', 36, 36, 0), ('ent', b'('), 1),
+        ('dir_kept', (0x70, 0xF6, 0x40, 'ent', 36, 36, 0), ('ent', b'FNTEST.ATR\0'), 1),
+        ('close_dir', (0x70, 0xF5, 0x00, 'ent', 0, 0, 0), None, 1),
     ]
     data = [('hosts', b'SD'.ljust(32, b'\0') + host.encode().ljust(32, b'\0') + bytes(192)),
             ('path', b'/ATARI/FNTEST.ATR'.ljust(256, b'\0')), ('sec', bytes(128)),
-            ('slots', bytes(38)), ('slots2', bytes(304 - 38))]
+            ('slots', bytes(38)), ('slots2', bytes(304 - 38)),
+            ('dpath', b'/ATARI/'.ljust(256, b'\0')), ('ent', bytes(36))]
     return program(steps, data)
 
 
-out = sys.argv[1]
-os.makedirs(out, exist_ok=True)
-open(os.path.join(out, 'fntest.atr'), 'wb').write(boot_disk())
-open(os.path.join(out, 'fujitest.xex'), 'wb').write(fuji_program(int(sys.argv[2]) if len(sys.argv) > 2 else 0))
-open(os.path.join(out, 'hosttest.xex'), 'wb').write(host_program(sys.argv[3] if len(sys.argv) > 3 else 'fujinet.online'))
+if __name__ == '__main__':
+    out = sys.argv[1]
+    os.makedirs(out, exist_ok=True)
+    open(os.path.join(out, 'fntest.atr'), 'wb').write(boot_disk())
+    open(os.path.join(out, 'fujitest.xex'), 'wb').write(fuji_program(int(sys.argv[2]) if len(sys.argv) > 2 else 0))
+    open(os.path.join(out, 'hosttest.xex'), 'wb').write(host_program(sys.argv[3] if len(sys.argv) > 3 else 'fujinet.online'))
+    # fnconfig.ini for fujitest.xex: the zone, and the time server (NTP_PORT in
+    # the environment: test/run.sh's, on 127.0.0.1); always 4096 bytes, as the
+    # plugin keeps it
+    ini = f'[General]\ntimezone={NTP_ZONE}\n[Network]\nsntpserver=127.0.0.1:{os.environ.get("NTP_PORT", "123")}\n'
+    open(os.path.join(out, 'fnconfig.ini'), 'wb').write(ini.encode().ljust(4096, b'\n'))

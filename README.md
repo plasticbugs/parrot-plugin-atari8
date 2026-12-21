@@ -87,12 +87,15 @@ The plugin can be a FujiNet, the network adapter for Atari computers. FujiNet's 
 In CONFIG:
 
 - Host 1, SD, is the card. Pick a disk there, put it in a drive, and boot it with OPTION.
-- The other hosts are TNFS servers. Their folders can't be listed yet, so CONFIG can't browse them. A program that names a disk on one, such as a lobby, can still mount it.
+- The other hosts are TNFS servers. Their folders can't be listed yet. A server's folder shows "(can't list this server yet)" and the disks from it you have used before. A program that names a disk on a server, such as FujiNet's lobby, can still mount it.
+- L starts FujiNet's game lobby, fetched from tnfs.fujinet.online. Pick a game there and its program is fetched and started.
 - A disk from a server is kept on the card, in `/FujiNet/Atari 800/` under the server's name. It's checked against the server each time and fetched again when it has changed. With no network, the kept copy is used.
 - Disks are read only, so what a program writes to one isn't saved.
 - The hosts and drives are saved in `/FujiNet/Settings/fnconfig.ini`. App keys are files in `/FujiNet/Settings/` too, the same ones the cart's other FujiNet games use.
 
-A few FujiNet commands aren't there yet, such as the clock, making new disks and copying files. A program that asks for one gets an error.
+The FujiNet's clock gets the time from a time server, pool.ntp.org, through the Wi-Fi adapter. Without the adapter it has no time, and a program that asks gets an error. To set your time zone, put a `timezone=` line under `[General]` in `fnconfig.ini`, in the form FujiNet uses: `timezone=PST8PDT,M3.2.0,M11.1.0` for the US Pacific coast, `timezone=CET-1CEST,M3.5.0,M10.5.0/3` for central Europe. Without one the time is UTC. `sntpserver=` under `[Network]` names another time server.
+
+A few FujiNet commands aren't there yet, such as making new disks and copying files. A program that asks for one gets an error.
 
 ## Atari's own ROMs
 
@@ -144,6 +147,7 @@ ninja -C build
 
 - `test/run.sh atari8 atari8-open atari8-usb atari8-5200` tries it on a model of the console (docs/testing.md)
 - `test/run.sh atari8-fujinet atari8-fujinet-serial atari8-fujinet-host` tries the FujiNet with the Wi-Fi adapter's model (test/wifi), and `A8_FUJINET_CONFIG=autorun.atr test/run.sh atari8-fujinet-config` with FujiNet's CONFIG
+- `A8_FUJINET_LIVE=1 A8_FUJINET_CONFIG=autorun.atr test/run.sh atari8-fujinet-lobby` goes on the internet: FujiNet's lobby from its server, and a game started from it, up to the game's title. It only reads (TNFS reads and HTTP GETs), and the game can't reach its own server
 - `-DA8_NET=OFF` builds it without the Wi-Fi adapter
 - `test/bench.sh GAME.xex 900 150` times it on a model of the cart's processor at 150 MHz (tools/armcount)
 - `tools/a8palette/build.sh` makes `src/a8palette.h` from atari800's palette code
