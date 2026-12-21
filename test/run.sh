@@ -280,6 +280,7 @@ a8core() {
         esac
     done
     printf -- '--include\n../vendor/atari800/src\n--define\nHAVE_CONFIG_H\n--define\nNESCV_FAST_KEYS\n--define\nNESCV_MEMO_BITS=10\n'
+    printf -- '--define\nFSRO_WSCRATCH\n'
 }
 a8opts=$(a8core)
 # Started from the Plugins page: Altirra BASIC, with no card
@@ -342,6 +343,181 @@ if wanted atari8-5200; then
         '!^ *(7[5-9]|8[0-9]|9[0-9])[0-9]{2} psg (82 32|.* (CC 0F|CF 11))' \
         'the controllers: back to the menu'
 fi
+# ---- the FujiNet (src/a8fuji.c) ----
+# card_file CARD /PATH: the file's bytes on the card image, on stdout (a Mac:
+# hdiutil; elsewhere mtools), or nothing if it isn't there
+card_file() (
+    img=$out/card-$1.cdr
+    if [ $have_hdiutil = 1 ]; then
+        mnt=$out/mnt-$1
+        mkdir -p "$mnt"
+        hdiutil attach -quiet -readonly -nobrowse -mountpoint "$mnt" "$img"
+        cat "$mnt$2" 2>/dev/null || true
+        detach "$mnt"
+    else
+        MTOOLS_SKIP_CHECK=1 mtype -i "$img@@$(part_offset "$img")" "::$2" 2>/dev/null || true
+    fi
+)
+# The FujiNet's network on this computer: the Wi-Fi adapter's model
+# (test/wifi, its network ParrotNet saved, so it joins at once), with a TCP
+# echo server and a TNFS server (test/wifi/tnfsserv.py, serving
+# $out/fn-tnfs) on 127.0.0.1, the only address the model's FujiNet reaches.
+# fuji_net_start sets fn_echo and fn_tnfs (their ports) and PC_NET;
+# fuji_net_stop stops them all. Without the model: fn_model is empty.
+fuji_net_start() {
+    fn_model=$("$kit/test/wifi/build.sh" "$out/wifi-model/parrotwifi-model" 2>/dev/null) || fn_model=
+    [ -n "$fn_model" ] || return 0
+    rm -f "$out/fn-echo-port" "$out/fn-tnfs-port"
+    python3 -I -c '
+import socketserver, sys
+class Echo(socketserver.BaseRequestHandler):
+    def handle(self):
+        while True:
+            d = self.request.recv(4096)
+            if not d:
+                return
+            self.request.sendall(d)
+s = socketserver.ThreadingTCPServer(("127.0.0.1", 0), Echo)
+open(sys.argv[1], "w").write(str(s.server_address[1]))
+s.serve_forever()' "$out/fn-echo-port" &
+    fn_echo_pid=$!
+    python3 -I "$kit/test/wifi/tnfsserv.py" "$out/fn-tnfs" "$out/fn-tnfs-port" &
+    fn_tnfs_pid=$!
+    i=0; while { [ ! -s "$out/fn-echo-port" ] || [ ! -s "$out/fn-tnfs-port" ]; } && [ $i -lt 100 ]; do i=$((i + 1)); sleep 0.1; done
+    fn_echo=$(cat "$out/fn-echo-port") fn_tnfs=$(cat "$out/fn-tnfs-port")
+    # the saved network (test/wifi/model/core/pw_creds.h): ParrotNet, parrot123
+    python3 -I -c '
+import sys
+ssid, pw = b"ParrotNet", b"parrot123"
+r = b"PWCR" + bytes([1, len(ssid)]) + ssid.ljust(32, b"\0") + bytes([len(pw)]) + pw.ljust(64, b"\0")
+c = 0xFFFF
+for b in r:
+    c ^= b << 8
+    for _ in range(8):
+        c = ((c << 1) ^ 0x1021) & 0xFFFF if c & 0x8000 else (c << 1) & 0xFFFF
+open(sys.argv[1], "wb").write(r + bytes([c & 255, c >> 8]))' "$out/fn-creds"
+    fn_here=$(pwd)
+    cd "$out"                   # (a socket's path must be short: fn.sock here)
+    rm -f fn.sock
+    "$fn_model" --socket fn.sock --join-ms 30 --creds fn-creds --log fn-model.log >/dev/null 2>&1 &
+    fn_model_pid=$!
+    i=0; while [ ! -S fn.sock ] && [ $i -lt 100 ]; do i=$((i + 1)); sleep 0.05; done
+    export PC_NET=fn.sock
+}
+fuji_net_stop() {
+    unset PC_NET
+    [ -n "$fn_model" ] || return 0
+    kill "$fn_model_pid" "$fn_echo_pid" "$fn_tnfs_pid" 2>/dev/null || true
+    wait "$fn_model_pid" "$fn_echo_pid" "$fn_tnfs_pid" 2>/dev/null || true
+    cd "$fn_here"
+}
+# test/fujitest.py's program, opened from the card, on the network above:
+# an app key written and read back, N1: opened to the echo server, written
+# and read back, and a command the FujiNet doesn't know, NAKed. All right:
+# its tone of AUDF 36 (psg 82 08). The key is then in
+# /FujiNet/Settings/12340102.key, and the plugin has made the FujiNet entry
+# in /ATARI8 (CONFIG is on the card). nopatch: through the serial port,
+# with no SIO patch.
+fuji_keys() {   # fuji_keys NAME [nopatch]
+    name=$1
+    mkdir -p "$out/fn-tnfs"
+    fuji_net_start
+    if [ -z "$fn_model" ]; then
+        echo "$name"; echo "  FAIL: test/wifi/build.sh didn't build the adapter's model"; status=1; return
+    fi
+    python3 -I "$kit/test/fujitest.py" "$out/fuji" "$fn_echo"
+    printf 'CONFIG stand-in\n' > "$out/fuji/autorun.atr"
+    card "MS-DOS FAT32:MBRSPUD:$name" "$out/fuji/fujitest.xex=/ATARI8/FUJITEST.XEX" \
+        "$out/fuji/autorun.atr=/FujiNet/Atari 800/autorun.atr"
+    [ "${2:-}" = nopatch ] && export A8_NOPATCH=1
+    # shellcheck disable=SC2086
+    PC_CARD=$out/card-$name.cdr PC_OPEN="/ATARI8/FUJITEST.XEX" PC_END=6000 PC_SCRIPT="5500:snap=done" \
+        run "$name" "$kit/src" $a8opts 'note "FUJITEST.XEX XL 60/s' 'psg 82 08 91' '!crashed|Won.t|Can.t' 'back to the menu'
+    unset A8_NOPATCH
+    fuji_net_stop
+    key=$(card_file "$name" /FujiNet/Settings/12340102.key)
+    if [ "$key" = "HELLO PARROT" ]; then echo "  the app key on the card: $key"
+    else echo "  FAIL: the app key on the card: \"$key\""; status=1; fi
+    if [ -n "$(card_file "$name" "/ATARI8/(FujiNet).fuji")" ]; then echo "  the FujiNet entry is on the card"
+    else echo "  FAIL: no /ATARI8/(FujiNet).fuji"; status=1; fi
+    fsck_card "$name" "MS-DOS FAT32" quiet || status=1
+}
+if wanted atari8-fujinet; then fuji_keys atari8-fujinet; fi
+# FujiNet's CONFIG (A8_FUJINET_CONFIG=its autorun.atr, from FujiNet's
+# firmware, data/fs/atari/; not in this repo), started from the FujiNet
+# entry: its host and disk slot screens, then host 1 (SD, the card): the
+# folder ATARI8, test/fujitest.py's disk mounted in D1 to read, and the
+# Atari booted from it (!): its green screen and tone (AUDF 54).
+if wanted atari8-fujinet-config; then
+    if [ -z "${A8_FUJINET_CONFIG:-}" ] || [ ! -f "$A8_FUJINET_CONFIG" ]; then
+        echo "atari8-fujinet-config"; echo "  (skipped: A8_FUJINET_CONFIG names no file: FujiNet's CONFIG, autorun.atr)"
+    else
+        python3 -I "$kit/test/fujitest.py" "$out/fuji"
+        printf 'FujiNet\r\n' > "$out/fuji/entry"
+        card "MS-DOS FAT32:MBRSPUD:fujiconfig" "$out/fuji/fntest.atr=/ATARI8/FNTEST.ATR" \
+            "$A8_FUJINET_CONFIG=/FujiNet/Atari 800/autorun.atr" "$out/fuji/entry=/ATARI8/(FujiNet).fuji"
+        # keys (USB HID): 2B TAB, 28 RETURN, 51 down, 1E 1, 29 ESC, 3B F2 (OPTION)
+        k() { printf '%s:keydown=%s %s:keyup=%s ' "$1" "$2" $(($1 + 60)) "$2"; }
+        sc="4000:snap=hosts $(k 4500 2B)5200:snap=devices $(k 5500 2B)$(k 6000 28)7500:snap=files $(k 8000 28)"
+        sc="${sc}9500:snap=atari8 $(k 10000 51)$(k 10500 28)11500:snap=slot $(k 12000 1E)$(k 12500 28)$(k 13000 28)"
+        sc="${sc}$(k 14000 29)15000:snap=mounted 15500:keydown=3B 15800:keyup=3B 18500:snap=booted"
+        # shellcheck disable=SC2086
+        PC_CARD=$out/card-fujiconfig.cdr PC_OPEN="/ATARI8/(FujiNet).fuji" PC_END=20000 PC_SCRIPT="$sc" \
+            run atari8-fujinet-config "$kit/src" $a8opts 'note "FujiNet XL 60/s' '!crashed|Won.t|Can.t' \
+            '!^ *(1[0-4]|[0-9])[0-9]{3} psg 81 0C 91' '^ *19[0-9]{3} psg 81 0C 91' 'back to the menu'
+        ini=$(card_file fujiconfig /FujiNet/Settings/fnconfig.ini)
+        if printf '%s\n' "$ini" | grep -q '^path=/ATARI8/FNTEST.ATR$'; then echo "  fnconfig.ini on the card: slot 1 is /ATARI8/FNTEST.ATR"
+        else echo "  FAIL: fnconfig.ini on the card has no path=/ATARI8/FNTEST.ATR"; status=1; fi
+        fsck_card fujiconfig "MS-DOS FAT32" quiet || status=1
+        # again with the Wi-Fi adapter's model online: CONFIG's adapter
+        # page (C), with its network, address and the adapter's version
+        mkdir -p "$out/fn-tnfs"
+        fuji_net_start
+        if [ -n "$fn_model" ]; then
+            card "MS-DOS FAT32:MBRSPUD:fujiconfignet" "$A8_FUJINET_CONFIG=/FujiNet/Atari 800/autorun.atr" \
+                "$out/fuji/entry=/ATARI8/(FujiNet).fuji"
+            # shellcheck disable=SC2086
+            PC_CARD=$out/card-fujiconfignet.cdr PC_OPEN="/ATARI8/(FujiNet).fuji" PC_END=9000 \
+                PC_SCRIPT="5000:snap=hosts $(k 5500 06)7500:snap=adapter" \
+                run atari8-fujinet-config-net "$kit/src" $a8opts 'note "FujiNet XL 60/s' '!crashed|Won.t|Can.t' 'back to the menu'
+        fi
+        fuji_net_stop
+    fi
+fi
+if wanted atari8-fujinet-serial; then fuji_keys atari8-fujinet-serial nopatch; fi
+# A disk from a server: test/fujitest.py's host program sets host slot 2
+# to the TNFS server above, puts its /ATARI/FNTEST.ATR in D2, mounts it,
+# reads its first sector and D2's slot back (psg 82 08: all right). The disk
+# is then kept on the card, in /FujiNet/Atari 800/127.0.0.1_PORT/ATARI/
+# (the host's colon as _). Then the same card with no adapter: the kept copy
+# is mounted.
+if wanted atari8-fujinet-host; then
+    rm -rf "$out/fn-tnfs"; mkdir -p "$out/fn-tnfs/ATARI"
+    python3 -I "$kit/test/fujitest.py" "$out/fuji"
+    cp "$out/fuji/fntest.atr" "$out/fn-tnfs/ATARI/FNTEST.ATR"
+    fuji_net_start
+    if [ -z "$fn_model" ]; then
+        echo "atari8-fujinet-host"; echo "  FAIL: test/wifi/build.sh didn't build the adapter's model"; status=1
+    else
+        python3 -I "$kit/test/fujitest.py" "$out/fuji" 0 "127.0.0.1:$fn_tnfs"
+        card "MS-DOS FAT32:MBRSPUD:fujihost" "$out/fuji/hosttest.xex=/ATARI8/HOSTTEST.XEX"
+        # shellcheck disable=SC2086
+        PC_CARD=$out/card-fujihost.cdr PC_OPEN="/ATARI8/HOSTTEST.XEX" PC_END=6000 \
+            run atari8-fujinet-host "$kit/src" $a8opts 'note "HOSTTEST.XEX XL 60/s' 'psg 82 08 91' '!crashed|Won.t|Can.t' 'back to the menu'
+        fuji_net_stop
+        kept="/FujiNet/Atari 800/127.0.0.1_$fn_tnfs/ATARI/FNTEST.ATR"
+        if card_file fujihost "$kept" | cmp -s - "$out/fuji/fntest.atr"; then
+            echo "  the server's disk is kept on the card"
+        else echo "  FAIL: $kept isn't the server's disk"; status=1; fi
+        fsck_card fujihost "MS-DOS FAT32" quiet || status=1
+        # the same card, and no adapter: the kept copy
+        cp "$out/card-fujihost.cdr" "$out/card-fujioffline.cdr"
+        # shellcheck disable=SC2086
+        PC_CARD=$out/card-fujioffline.cdr PC_OPEN="/ATARI8/HOSTTEST.XEX" PC_END=4000 \
+            run atari8-fujinet-offline "$kit/src" $a8opts 'note "HOSTTEST.XEX XL 60/s' 'psg 82 08 91' '!crashed|Won.t|Can.t' 'back to the menu'
+    fi
+fi
+
 # ---- the examples ----
 # (left out with examples/: tools/new-plugin.py --examples keeps them)
 

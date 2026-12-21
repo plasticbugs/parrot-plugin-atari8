@@ -254,7 +254,7 @@ int INPUT_Initialise(int *argc, char *argv[])
 			else a_m = TRUE;
 		}
 		else {
-			if (strcmp(argv[i], "-help") == 0) {
+			if (A8_HELP && strcmp(argv[i], "-help") == 0) {
 				Log_print("\t-mouse off       Do not use mouse");
 				Log_print("\t-mouse pad       Emulate paddles");
 				Log_print("\t-mouse touch     Emulate Atari Touch Tablet");

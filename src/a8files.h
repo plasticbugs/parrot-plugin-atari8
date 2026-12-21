@@ -11,3 +11,4 @@ void a8_files_clear(void);
 // name: a short path of the plugin's own, "/GAME", "/OSXL" (a8plat.c)
 bool a8_files_add(const char *name, const uint8_t *data, uint32_t size);
 bool a8_files_have(const char *name);
+bool a8_files_get(const char *name, const uint8_t **data, uint32_t *size);

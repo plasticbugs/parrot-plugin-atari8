@@ -194,6 +194,15 @@ static int ExpectedBytes = 0;
 #ifdef NETSIO
 int NetSIO_GetByte(void);
 #endif
+#ifdef A8_FUJINET
+/* Parrot Cart (A8_FUJINET): a FujiNet's own devices, $70 (the FujiNet) and
+   $71-$78 (N1: to N8:), answer through the platform (A8_Fuji* in sio.h),
+   by the SIO patch and on the serial port alike. fuji_wait: the answer
+   after the ACK isn't ready yet, so POKEY holds the next byte back
+   (SIO_A8_Hold). */
+#define FUJI_DEVICE(d) ((d) >= 0x70 && (d) <= 0x78)
+static int fuji_wait = 0;
+#endif
 
 int ignore_header_writeprotect = FALSE;
 
@@ -1285,6 +1294,19 @@ void SIO_Handler(void)
 			result = 'N';
 		}
 	}
+#ifdef A8_FUJINET
+	else if (FUJI_DEVICE(unit + 0x31)) {
+		int r = A8_FujiSIOV(unit + 0x31, cmd);
+		if (r < 0) {
+			/* still working: back to the patch, and the 6502 waits out the
+			   rest of the line, as at a WSYNC (one call a line) */
+			CPU_regPC = 0xe459;
+			ANTIC_xpos = ANTIC_xpos_limit;
+			return;
+		}
+		result = (UBYTE) r;
+	}
+#endif
 
 	switch (result) {
 	case 0x00:					/* Device disabled, generate timeout */
@@ -1350,12 +1372,77 @@ UBYTE SIO_ChkSum(const UBYTE *buffer, int length)
 	return checksum;
 }
 
+#ifdef A8_FUJINET
+/* A command frame for the FujiNet's devices: ACK or NAK; then the data frame
+   from the computer, for a command with one, or the answer, when the
+   platform has it (SIO_A8_Hold) */
+static UBYTE Fuji_Command_Frame(void)
+{
+	int dir = 0, len = 0;
+	fuji_wait = 0;
+	if (SIO_ChkSum(CommandFrame, 4) != CommandFrame[4]
+	    || A8_FujiAccept(CommandFrame[0], CommandFrame[1], CommandFrame[2], CommandFrame[3], &dir, &len) != 'A'
+	    || len > (int) sizeof(DataBuffer) - 3) {
+		TransferStatus = SIO_NoFrame;
+		return 'N';
+	}
+	DataIndex = 0;
+	if (dir == 0x80 && len > 0) {
+		ExpectedBytes = len + 1;
+		TransferStatus = SIO_WriteFrame;
+		return 'A';
+	}
+	A8_FujiStart(NULL, 0);
+	fuji_wait = 1;
+	ExpectedBytes = 1;
+	TransferStatus = SIO_ReadFrame;
+	POKEY_DELAYED_SERIN_IRQ = SIO_SERIN_INTERVAL;
+	return 'A';
+}
+
+/* POKEY's next byte from the FujiNet is due: TRUE holds it back a line,
+   while the platform still works on the answer */
+int SIO_A8_Hold(void)
+{
+	int r, n = 0;
+	if (!fuji_wait)
+		return FALSE;
+	if (TransferStatus == SIO_FinalStatus) {
+		if (DataIndex != 1)
+			return FALSE;
+		r = A8_FujiResult(NULL, 0, &n);
+		if (r == 0)
+			return TRUE;
+		DataBuffer[1] = (UBYTE) r;
+	}
+	else if (TransferStatus == SIO_ReadFrame && DataIndex == 0) {
+		r = A8_FujiResult(DataBuffer + 1, (int) sizeof(DataBuffer) - 3, &n);
+		if (r == 0)
+			return TRUE;
+		DataBuffer[0] = (UBYTE) r;
+		ExpectedBytes = 1;
+		if (r == 'C' && n > 0) {
+			DataBuffer[1 + n] = SIO_ChkSum(DataBuffer + 1, n);
+			ExpectedBytes = n + 2;
+		}
+	}
+	else
+		return FALSE;
+	fuji_wait = 0;
+	return FALSE;
+}
+#endif /* A8_FUJINET */
+
 static UBYTE Command_Frame(void)
 {
 	int unit;
 	int sector;
 	int realsize;
 
+#ifdef A8_FUJINET
+	if (FUJI_DEVICE(CommandFrame[0]))
+		return Fuji_Command_Frame();
+#endif
 	sector = CommandFrame[2] | (((UWORD) CommandFrame[3]) << 8);
 	unit = CommandFrame[0] - '1';
 
@@ -1585,6 +1672,13 @@ static UBYTE WriteSectorBack(void)
 	UWORD sector;
 	UBYTE unit;
 
+#ifdef A8_FUJINET
+	if (FUJI_DEVICE(CommandFrame[0])) {
+		A8_FujiStart(DataBuffer, ExpectedBytes - 1);
+		fuji_wait = 1;
+		return 'C';		/* (SIO_A8_Hold puts the platform's answer in its place) */
+	}
+#endif
 	sector = CommandFrame[2] + (CommandFrame[3] << 8);
 	unit = CommandFrame[0] - '1';
 	if (unit >= SIO_MAX_DRIVES)		/* UBYTE range ! */
@@ -1682,7 +1776,11 @@ void SIO_PutByte(int byte)
 		if (CommandIndex < ExpectedBytes) {
 			CommandFrame[CommandIndex++] = byte;
 			if (CommandIndex >= ExpectedBytes) {
-				if (CommandFrame[0] >= 0x31 && CommandFrame[0] <= 0x38 && (SIO_drive_status[CommandFrame[0]-0x31] != SIO_OFF || BINLOAD_start_binloading)) {
+				if ((CommandFrame[0] >= 0x31 && CommandFrame[0] <= 0x38 && (SIO_drive_status[CommandFrame[0]-0x31] != SIO_OFF || BINLOAD_start_binloading))
+#ifdef A8_FUJINET
+				    || FUJI_DEVICE(CommandFrame[0])
+#endif
+				    ) {
 					TransferStatus = SIO_StatusRead;
 					POKEY_DELAYED_SERIN_IRQ = SIO_SERIN_INTERVAL + SIO_ACK_INTERVAL;
 				}

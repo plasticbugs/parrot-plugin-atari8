@@ -577,6 +577,12 @@ void POKEY_Scanline(void)
 
 	if (POKEY_DELAYED_SERIN_IRQ > 0) {
 		if (--POKEY_DELAYED_SERIN_IRQ == 0) {
+#ifdef A8_FUJINET
+			/* the FujiNet's answer isn't ready: the byte waits a line */
+			if (SIO_A8_Hold())
+				POKEY_DELAYED_SERIN_IRQ = 1;
+			else
+#endif
 #ifdef NETSIO
 			/* Preserve FIFO ordering: don't overwrite SERIN while the previous byte is still pending. */
 			if (netsio_enabled && !(POKEY_IRQST & 0x20) && netsio_available() > 0) {

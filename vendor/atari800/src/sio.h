@@ -18,6 +18,21 @@ typedef enum SIO_tagUnitStatus {
 
 extern char SIO_status[256];
 extern SIO_UnitStatus SIO_drive_status[SIO_MAX_DRIVES];
+
+#ifdef A8_FUJINET
+/* Parrot Cart: the FujiNet's devices ($70-$78), the platform's (src/a8fuji.c).
+   A8_FujiSIOV: a call through the SIO patch, its DCB at $300; < 0 while it
+   works (sio.c calls again a line later), then 'C', 'E', 'N' or 0 (timeout).
+   The serial port's: A8_FujiAccept ('A' or 'N'; dir 0, 0x40 to the
+   computer, 0x80 from it; len, the data frame's bytes), A8_FujiStart (with
+   the computer's data frame, if the command has one), A8_FujiResult (0
+   while it works; then 'C' or 'E', and the data, *len bytes, of a read). */
+int A8_FujiSIOV(int device, int command);
+int A8_FujiAccept(int device, int command, int aux1, int aux2, int *dir, int *len);
+void A8_FujiStart(UBYTE const *data, int len);
+int A8_FujiResult(UBYTE *data, int max, int *len);
+int SIO_A8_Hold(void);
+#endif
 extern char SIO_filename[SIO_MAX_DRIVES][FILENAME_MAX];
 
 #define SIO_LAST_READ 0

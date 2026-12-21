@@ -11,6 +11,7 @@
 #include <setjmp.h>
 #include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "atari.h"
 #include "afile.h"
@@ -30,6 +31,7 @@
 #include "sio.h"
 #include "ui.h"
 #include "a8plat.h"
+#include "a8fuji.h"
 
 extern UBYTE *ANTIC_A8_spare;   // antic.c (A8_SPARE_RAM)
 
@@ -242,6 +244,10 @@ static bool start_machine(int m, bool have_game, bool basic) {
                  : a8_ram_kb >= 320 ? xe320 : a8_ram_kb >= 128 ? xe : xl;
     argv[argc++] = ntsc;
     argv[argc++] = basic ? basic_on : nobasic;
+#if !(defined(PICO_ON_DEVICE) && PICO_ON_DEVICE)
+    static char nopatch[] = "-nopatch";             // the tests' way to the serial port's own path (A8_NOPATCH=1)
+    if (getenv("A8_NOPATCH")) argv[argc++] = nopatch;
+#endif
     if (a8_files_have(osb_file)) { argv[argc++] = osb_opt; argv[argc++] = osb_file; }
     if (a8_files_have(xl_file)) { argv[argc++] = xl_opt; argv[argc++] = xl_file; }
     if (a8_files_have(bas_file)) { argv[argc++] = bas_opt; argv[argc++] = bas_file; }
@@ -250,6 +256,7 @@ static bool start_machine(int m, bool have_game, bool basic) {
     argv[argc] = NULL;
     machine = m;
     MEMORY_A8_Place(a8_spare, A8_XE_SPARE);
+    MEMORY_A8_PlaceMapRAM(a8_spare + A8_MAPRAM_AT);
     POKEY_poly17_lookup = a8_spare + A8_POLY17_AT;
     ANTIC_A8_spare = a8_spare + A8_ARTIF_AT;
     Screen_show_atari_speed = FALSE;
@@ -299,8 +306,8 @@ void a8_frame(bool draw) {
     }
     in_frame = true;
     switch (INPUT_key_code) {
-    case AKEY_COLDSTART: Atari800_Coldstart(); break;
-    case AKEY_WARMSTART: Atari800_Warmstart(); break;
+    case AKEY_COLDSTART: a8fuji_reset(true); Atari800_Coldstart(); break;
+    case AKEY_WARMSTART: a8fuji_reset(false); Atari800_Warmstart(); break;
     default: break;
     }
     INPUT_Frame();

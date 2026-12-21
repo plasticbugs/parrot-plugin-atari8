@@ -45,7 +45,8 @@ extern uint8_t *a8_spare;
 #define A8_XE_SPARE   (17 * 16384)
 #define A8_POLY17_AT  (0x10800 + A8_XE_SPARE)   // POKEY's random bits (16385 bytes)
 #define A8_ARTIF_AT   (A8_POLY17_AT + 0x4100)   // ANTIC's artifacting tables (6 KB)
-#define A8_SPARE_SIZE (A8_ARTIF_AT + 0x1800)
+#define A8_MAPRAM_AT  (A8_ARTIF_AT + 0x1800)    // the XL's MapRAM (2 KB)
+#define A8_SPARE_SIZE (A8_MAPRAM_AT + 0x800)
 
 // The built-in ROMs (src/a8roms.c): copied to `to` (A8_ROMS_SIZE bytes, in
 // the PSRAM) before the first a8_start(), once. Returns where they are.

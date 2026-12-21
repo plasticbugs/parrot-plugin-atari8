@@ -785,7 +785,7 @@ int Atari800_Initialise(int *argc, char *argv[])
 			else {
 				/* all options known to main module tried but none matched */
 
-				if (strcmp(argv[i], "-help") == 0) {
+				if (A8_HELP && strcmp(argv[i], "-help") == 0) {
 #ifndef __PLUS
 					help_only = TRUE;
 					Log_print("\t-config <file>   Specify alternate configuration file");

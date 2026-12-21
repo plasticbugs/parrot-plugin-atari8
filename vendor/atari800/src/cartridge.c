@@ -2019,7 +2019,7 @@ int CARTRIDGE_Initialise(int *argc, char *argv[])
 		else if (strcmp(argv[i], "-no-cart-autoreboot") == 0)
 			CARTRIDGE_autoreboot = FALSE;
 		else {
-			if (strcmp(argv[i], "-help") == 0) {
+			if (A8_HELP && strcmp(argv[i], "-help") == 0) {
 				help_only = TRUE;
 				Log_print("\t-cart <file>         Install cartridge (raw or CART format)");
 				Log_print("\t-cart-type <num>     Set cartridge type (0..%i)", CARTRIDGE_TYPE_COUNT-1);

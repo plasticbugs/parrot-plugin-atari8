@@ -132,8 +132,8 @@ int main(void) {
         bench_mark();
     }
     // the report, as lists that spin: 10,000 times, then once for each Atari
-    // frame, picture and TV frame since BENCH_FROM, and each byte of stack
-    // the emulator used
+    // frame, picture and TV frame since BENCH_FROM, each byte of stack the
+    // emulator used, and each byte of heap newlib's malloc took
     const uint32_t tvs = (uint32_t)(now / tv_cycles) - tv0;
 #ifndef BENCH_HOST
     uint32_t used = PAINT;
@@ -143,8 +143,8 @@ int main(void) {
             break;
         }
     bench_mark();
-    const uint32_t report[5] = {10000, frames, pictures, tvs, used};
-    for (int i = 0; i < 5; i++) {
+    const uint32_t report[6] = {10000, frames, pictures, tvs, used, heap_used};
+    for (int i = 0; i < 6; i++) {
         spin(report[i]);
         bench_mark();
     }

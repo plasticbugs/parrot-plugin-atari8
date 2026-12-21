@@ -717,7 +717,7 @@ int SYSROM_Initialise(int *argc, char *argv[])
 			else a_m= TRUE;
 		}
 		else {
-			if (strcmp(argv[i], "-help") == 0) {
+			if (A8_HELP && strcmp(argv[i], "-help") == 0) {
 				Log_print("\t-osa_rom <file>   Load OS A ROM from file");
 				Log_print("\t-osb_rom <file>   Load OS B ROM from file");
 				Log_print("\t-xlxe_rom <file>  Load XL/XE ROM from file");

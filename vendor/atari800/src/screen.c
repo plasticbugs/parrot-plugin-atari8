@@ -117,7 +117,7 @@ int Screen_Initialise(int *argc, char *argv[])
 			Screen_show_atari_speed = TRUE;
 		}
 		else {
-			if (strcmp(argv[i], "-help") == 0) {
+			if (A8_HELP && strcmp(argv[i], "-help") == 0) {
 				help_only = TRUE;
 #ifdef SCREENSHOTS
 				Log_print("\t-screenshots <p> Set filename pattern for screenshots");

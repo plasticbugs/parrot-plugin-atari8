@@ -20,6 +20,10 @@
  *   no RAM of their own.
  * - A8_LINE_HOOK: ANTIC hands each line over as soon as it has drawn it
  *   (src/a8video.c), so the 92 KB frame buffer isn't needed.
+ * - A8_FUJINET: a FujiNet on the serial port, devices $70 to $78
+ *   (src/a8fuji.c), through the SIO patch and the serial port's own path.
+ * - A8_HELP 0: no -help text in the RAM (each module's -help branch is
+ *   dead code, so its strings are left out).
  * The platform layer (PLATFORM_*) is src/a8plat.c.
  */
 #ifndef CONFIG_H_
@@ -37,6 +41,8 @@
 #define A8_POT_INPUT 1              /* 5200 analog sticks: Atari_POT() in a8plat.c (input.c patch) */
 #define A8_MAPPED_CARTS 1           /* cartridge images stay where the plugin loaded them (cartridge.c patch) */
 #define A8_LINE_HOOK 1              /* each line to the platform as it's drawn, no frame buffer (antic.c patch) */
+#define A8_FUJINET 1                /* the FujiNet's devices $70-$78 answer through src/a8fuji.c (sio.c, pokey.c) */
+#define A8_HELP 0                   /* no -help text: the -help branches (atari.c and 7 modules) are dead code */
 #define A8_ROM_POOL 1               /* the built-in ROMs start in MEMORY_mem, src/a8roms.c (sysrom.c, memory.c) */
 #define A8_SPARE_RAM 1              /* ROM images, RAM hidden under ROM, POKEY's poly17, artifacting tables in the PSRAM (memory.c, pokey.c, antic.c) */
 

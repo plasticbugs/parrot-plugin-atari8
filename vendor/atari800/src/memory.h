@@ -100,6 +100,7 @@ extern UBYTE *MEMORY_os;	/* 16384 */
 extern UBYTE *MEMORY_xegame;	/* 8192 */
 /* spare: 0x10800 bytes and xe_size more, for the XE's extra RAM */
 void MEMORY_A8_Place(UBYTE *spare, ULONG xe_size);
+void MEMORY_A8_PlaceMapRAM(UBYTE *p);
 #else
 extern UBYTE MEMORY_basic[8192];
 extern UBYTE MEMORY_os[16384];

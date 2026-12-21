@@ -22,7 +22,7 @@ typedef struct {
     uint32_t size;
 } a8_file_t;
 
-#define FILES 6
+#define FILES 16        // the game, the Atari's ROMs, the FujiNet's D1 to D8 (a8fuji.c)
 static a8_file_t files[FILES];
 
 void a8_files_clear(void) { memset(files, 0, sizeof files); }
@@ -46,11 +46,23 @@ bool a8_files_add(const char *name, const uint8_t *data, uint32_t size) {
 
 bool a8_files_have(const char *name) { return find(name) != NULL; }
 
+bool a8_files_get(const char *name, const uint8_t **data, uint32_t *size) {
+    const a8_file_t *f = find(name);
+    if (!f) return false;
+    *data = f->data;
+    *size = f->size;
+    return true;
+}
+
 FILE *a8_fopen(const char *path, const char *mode) {
     if (!path || !mode || strchr(mode, 'w') || strchr(mode, 'a') || strchr(mode, '+')) return NULL;
     const a8_file_t *f = find(path);
     if (!f || !f->size) return NULL;
-    return fmemopen((void *)f->data, f->size, "rb");
+    FILE *fp = fmemopen((void *)f->data, f->size, "rb");
+    // unbuffered: the bytes are in memory already, and a buffer would be 1 KB
+    // of the heap for each open file (the FujiNet's drives have up to 8)
+    if (fp) setvbuf(fp, NULL, _IONBF, 0);
+    return fp;
 }
 
 int a8_fclose(FILE *f) { return f ? fclose(f) : 0; }

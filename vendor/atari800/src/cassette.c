@@ -149,7 +149,7 @@ int CASSETTE_Initialise(int *argc, char *argv[])
 		else if (strcmp(argv[i], "-tape-readonly") == 0)
 			protect = TRUE;
 		else {
-			if (strcmp(argv[i], "-help") == 0) {
+			if (A8_HELP && strcmp(argv[i], "-help") == 0) {
 				Log_print("\t-tape <file>      Insert cassette image");
 				Log_print("\t-boottape <file>  Insert cassette image and boot it");
 				Log_print("\t-tape-readonly    Mark the attached cassette image as read-only");

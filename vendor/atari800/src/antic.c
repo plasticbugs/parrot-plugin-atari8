@@ -989,7 +989,7 @@ A8_RAM int ANTIC_Initialise(int *argc, char *argv[])
 			else a_m = TRUE;
 		}
 		else {
-			if (strcmp(argv[i], "-help") == 0) {
+			if (A8_HELP && strcmp(argv[i], "-help") == 0) {
 				Log_print("\t-artif <num>     Set artifacting mode 0-4 (0 = disable)");
 			}
 			argv[j++] = argv[i];

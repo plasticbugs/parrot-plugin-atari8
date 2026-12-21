@@ -194,7 +194,7 @@ int ARTIFACT_Initialise(int *argc, char *argv[])
 		}
 
 		else {
-			if (strcmp(argv[i], "-help") == 0) {
+			if (A8_HELP && strcmp(argv[i], "-help") == 0) {
 				Log_print("\t-ntsc-artif none|ntsc-old|ntsc-new"
 #if NTSC_FILTER
 						"|ntsc-full"

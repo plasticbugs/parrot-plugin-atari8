@@ -94,6 +94,13 @@ static UBYTE *under_cartA0BF;
 static UBYTE *antic_bank_under_selftest;
 static UBYTE *a8_xe_memory;
 static ULONG a8_xe_size;
+static UBYTE *a8_mapram;
+
+/* the XL's MapRAM (2 KB): there too, not in the heap */
+void MEMORY_A8_PlaceMapRAM(UBYTE *p)
+{
+	a8_mapram = p;
+}
 
 void MEMORY_A8_Place(UBYTE *spare, ULONG xe_size)
 {
@@ -226,9 +233,16 @@ static void AllocMapRAM(void)
 	if (MEMORY_enable_mapram && Atari800_machine_type == Atari800_MACHINE_XLXE
 	    && MEMORY_ram_size > 20) {
 		if (mapram_memory == NULL)
+#ifdef A8_SPARE_RAM
+			mapram_memory = a8_mapram ? a8_mapram : (UBYTE *)Util_malloc(0x800);
+#else
 			mapram_memory = (UBYTE *)Util_malloc(0x800);
+#endif
 	}
 	else if (mapram_memory != NULL) {
+#ifdef A8_SPARE_RAM
+		if (mapram_memory != a8_mapram)
+#endif
 		free(mapram_memory);
 		mapram_memory = NULL;
 	}

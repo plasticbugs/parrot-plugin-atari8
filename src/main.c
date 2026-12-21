@@ -15,6 +15,10 @@
 // an 800XL with BASIC. The Atari's own ROMs are used instead of Altirra's
 // when the card has them in /BIOS (ATARIXL.ROM, ATARIOSB.ROM, ATARIBAS.ROM,
 // 5200.ROM).
+//
+// A FujiNet is on the Atari's serial port (a8fuji.c). The home folder's
+// "FujiNet" entry starts it as a FujiNet starts: FujiNet's CONFIG, from the
+// card's /FujiNet/Atari 800/autorun.atr, in D1.
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
@@ -28,6 +32,9 @@
 #include "cvpsram.h"
 #include "cvsd.h"
 #include "cvusb.h"
+#if CVUSB_NET
+#include "cvnet.h"
+#endif
 #include "gbkernel.h"
 #include "handoff.h"
 
@@ -37,6 +44,7 @@
 #include "pokey.h"
 
 #include "a8files.h"
+#include "a8fuji.h"
 #include "a8input.h"
 #include "a8plat.h"
 #include "a8sound.h"
@@ -83,16 +91,23 @@ static void on_emu_stack(void (*fn)(void)) { fn(); }   // the Mac: its own stack
 #endif
 
 // ---- the card: the game, and the Atari's ROMs if it has them -------------------
-// The file system's structures (13 KB) are needed only at the start, before
-// the picture's encoder is: they borrow its memory (a8v_scratch).
+// The file system's structures (13 KB) are in the PSRAM, at the start of the
+// FujiNet's (FN_AT), which uses the card all the time.
 static fs_t *fs;
 static bool mounted;
 static uint8_t sector[512];
-// The PSRAM: the game from 0, then the ROMs; from 6 MB, the machine's own
-// spare memory (a8_spare); after it, the built-in ROMs (a8roms.c)
-#define SPARE_AT (6u << 20)
-#define ROMS_AT  (SPARE_AT + 0x60000u)
+// The PSRAM: the game from 0, then the ROMs, then the FujiNet's disks; from
+// 6 MB, the machine's own spare memory (a8_spare); after it, the built-in
+// ROMs (a8roms.c), the card's writer's scratch (fsro.c, built with
+// FSRO_WSCRATCH: 12 KB of RAM spared), then the FujiNet's state (a8fuji.c)
+#define SPARE_AT    (6u << 20)
+#define ROMS_AT     (SPARE_AT + 0x60000u)
+#define WSCRATCH_AT (SPARE_AT + 0x70000u)
+#define FN_AT       (SPARE_AT + 0x80000u)
+#define FN_MAX      (0x800000u - FN_AT)
 _Static_assert(A8_SPARE_SIZE <= ROMS_AT - SPARE_AT, "a8_spare ends before the built-in ROMs");
+_Static_assert(ROMS_AT + A8_ROMS_SIZE <= WSCRATCH_AT, "the built-in ROMs end before the writer's scratch");
+_Static_assert(WSCRATCH_AT + FS_WSCRATCH <= FN_AT, "the writer's scratch ends before the FujiNet's state");
 static uint32_t psram_used;
 
 // the file open on fs (fs_open), into the PSRAM; NULL if it won't fit or a read fails
@@ -149,6 +164,7 @@ static char game_name[24];
 static uint32_t game_size;
 static const uint8_t *game;
 static int machine = A8_MACHINE_XL;
+static bool fujinet;                // started from the FujiNet entry
 
 static bool game_load(void) {
     const cvl_t *b = cvf_launch();
@@ -164,6 +180,14 @@ static bool game_load(void) {
         return false;
     }
     mounted = true;
+    if (ext_is(b->path, ".fuji")) {                 // the FujiNet entry: CONFIG in D1
+        fujinet = true;
+        strcpy(game_name, "FujiNet");
+        if (fs_find(fs, A8FN_CONFIG, &f) != FS_OK || f.is_dir || fs_open(fs, &f) != FS_OK) {
+            say("No FujiNet CONFIG on the card");
+            return false;
+        }
+    }
     game_size = (uint32_t)f.size;
     if (game_size == 0 || game_size > SPARE_AT - 64 * 1024) {
         say("Won't fit: %.21s", game_name);
@@ -185,6 +209,12 @@ static bool game_load(void) {
     else if (ext_is(b->path, ".car") && game_size > 128 * 1024 + 16) a8_ram_kb = 128;   // the big new cartridges are made for XEs
     return true;
 }
+
+// ---- the FujiNet --------------------------------------------------------------------
+// Its card and network work, between the Atari's frames: a few ms at a time
+static void fuji_yield(void) { cvf_task(time_us_32()); }
+static uint32_t fuji_end;
+static void fuji_poll(void) { a8fuji_poll(fuji_end); }
 
 // ---- the Atari --------------------------------------------------------------------
 static bool started;
@@ -226,10 +256,12 @@ int main(void) {
     cvheap_reserve();           // before the first malloc (the core's, fmemopen's)
     cvd_stack(emu_stack, EMU_STACK);
 #endif
-    fs = a8v_scratch(sizeof *fs);
-
     bool ok = cvpsram_init();
     if (!ok) say("No PSRAM on this cart");
+    fs = ok ? (fs_t *)(CVPSRAM_CACHED + FN_AT) : a8v_scratch(sizeof *fs);   // (a8fuji.c's state starts with it)
+#ifdef FSRO_WSCRATCH
+    if (ok) fs_set_scratch(CVPSRAM_CACHED + WSCRATCH_AT);     // (without it, nothing is written: no FujiNet)
+#endif
     a8_files_clear();
     a8_spare = CVPSRAM_CACHED + SPARE_AT;
     if (ok) a8_roms_place(CVPSRAM_CACHED + ROMS_AT);
@@ -237,6 +269,13 @@ int main(void) {
     cvf_task(time_us_32());     // (after each step that takes a while: the card's start, the ROMs, the Atari's)
     if (ok) bios_load();
     cvf_task(time_us_32());
+    if (ok && a8fuji_size() <= FN_MAX) {
+        a8fuji_init(CVPSRAM_CACHED + FN_AT, mounted, CVPSRAM_CACHED + psram_used, CVPSRAM_CACHED + SPARE_AT,
+                    fuji_yield);
+        if (fujinet) a8fuji_power_on();
+        if (mounted) a8fuji_entry("/ATARI8");
+        cvf_task(time_us_32());
+    }
     if (ok) {
         on_emu_stack(emu_start);
         cvf_task(time_us_32());
@@ -255,13 +294,22 @@ int main(void) {
     for (;;) {
         cvf_task(time_us_32());
         cvusb_task();
+#if CVUSB_NET
+        cvnet_poll();
+#endif
         cvkey_t k;
         while (cvusb_key(&k)) a8in_key(&k);
         // never drop a list: the encoder counts on each one it made
         if (pending && cvf_publish(list, len)) pending = false;
         if (pending) continue;
         const uint32_t tv = cvf_frames();
-        if (tv == seen) continue;
+        if (tv == seen) {
+            if (ok && a8fuji_busy()) {              // the FujiNet's card and network work, until the next frame
+                fuji_end = time_us_32() + 3000;
+                on_emu_stack(fuji_poll);
+            }
+            continue;
+        }
         const uint32_t passed = tv - seen;              // TV frames since the last pass: 2 or more, it was slow
         seen = tv;
 

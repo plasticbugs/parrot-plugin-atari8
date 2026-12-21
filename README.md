@@ -76,6 +76,24 @@ In Q\*bert, hold fire and push a diagonal to jump.
 
 In Star Raiders, holding # starts the game, so press # once for each skill level.
 
+## FujiNet
+
+The plugin can be a FujiNet, the network adapter for Atari computers. FujiNet's CONFIG program runs on it, and so do programs that use FujiNet's network.
+
+- Copy CONFIG, `autorun.atr`, to `/FujiNet/Atari 800/` on the card. It comes with FujiNet's firmware, in `data/fs/atari/` at <https://github.com/FujiNetWIFI/fujinet-firmware>.
+- The next time the plugin starts (any game, or from the Plugins page), it puts a "(FujiNet)" entry at the top of `/ATARI8`. Press A on it to start CONFIG, as an Atari with a FujiNet does when it's switched on.
+- For the network, plug the cart's Wi-Fi adapter (Parrot Wi-Fi 0.2.1 or later) into the powered hub. Without it, disks on the card still work.
+
+In CONFIG:
+
+- Host 1, SD, is the card. Pick a disk there, put it in a drive, and boot it with OPTION.
+- The other hosts are TNFS servers. Their folders can't be listed yet, so CONFIG can't browse them. A program that names a disk on one, such as a lobby, can still mount it.
+- A disk from a server is kept on the card, in `/FujiNet/Atari 800/` under the server's name. It's checked against the server each time and fetched again when it has changed. With no network, the kept copy is used.
+- Disks are read only, so what a program writes to one isn't saved.
+- The hosts and drives are saved in `/FujiNet/Settings/fnconfig.ini`. App keys are files in `/FujiNet/Settings/` too, the same ones the cart's other FujiNet games use.
+
+A few FujiNet commands aren't there yet, such as the clock, making new disks and copying files. A program that asks for one gets an error.
+
 ## Atari's own ROMs
 
 You don't need them, but a few games only run with Atari's own OS. If these files are in `/BIOS` on the card, the plugin uses them instead of Altirra's:
@@ -101,6 +119,7 @@ POKEY's four sound channels play on the console's three tones and its noise. The
 - Pico2Atari8, the RP2350 version of atari800 this plugin started from, by alijani1, GPL-3.0: <https://github.com/alijani1/Pico2Atari8>
 - AltirraOS and Altirra BASIC, by Avery Lee, free to copy with their notice: <https://www.virtualdub.org/altirra.html>
 - The picture encoder (lib/nescv), from the NES plugin by the Parrot Cart contributors, LGPL-2.1: <https://github.com/plasticbugs/parrot-plugin-nes>
+- FujiNet, by the FujiNet project, GPL-3.0. The FujiNet device follows its firmware and CONFIG: <https://github.com/FujiNetWIFI/fujinet-firmware>, <https://github.com/FujiNetWIFI/fujinet-config>
 - Parrot Cart plugin template and SDK, by the Parrot Cart contributors, MIT: <https://github.com/plasticbugs/parrot-plugin-template>
 - TinyUSB, by Ha Thach and contributors, MIT: <https://github.com/hathach/tinyusb>
 - Raspberry Pi Pico SDK, BSD 3-Clause: <https://github.com/raspberrypi/pico-sdk>
@@ -124,6 +143,8 @@ ninja -C build
 ```
 
 - `test/run.sh atari8 atari8-open atari8-usb atari8-5200` tries it on a model of the console (docs/testing.md)
+- `test/run.sh atari8-fujinet atari8-fujinet-serial atari8-fujinet-host` tries the FujiNet with the Wi-Fi adapter's model (test/wifi), and `A8_FUJINET_CONFIG=autorun.atr test/run.sh atari8-fujinet-config` with FujiNet's CONFIG
+- `-DA8_NET=OFF` builds it without the Wi-Fi adapter
 - `test/bench.sh GAME.xex 900 150` times it on a model of the cart's processor at 150 MHz (tools/armcount)
 - `tools/a8palette/build.sh` makes `src/a8palette.h` from atari800's palette code
 - docs/getting-started.md: installing the tools, and using the card

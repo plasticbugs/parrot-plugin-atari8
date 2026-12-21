@@ -1,0 +1,71 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// a8fnio.h: the FujiNet's way out (a8fuji.c): its hosts, the servers it
+// reads disks from, and its network units, N1: to N8:.
+//
+// Two files answer these calls, one or the other:
+//   a8fnio_net.c    the cart's Wi-Fi adapter (built with NET, as the plugin
+//                   is): a host is a TNFS server, fnio_stat cvnet_stat() of
+//                   a tnfs:// URL and fnio_get cvnet_get() of one, and a
+//                   network unit is the adapter's (cvnet_fuji()). fnio_dir
+//                   has no adapter call (the kit's TNFS can't list a folder).
+//   a8fnio_local.c  stand-ins, for a build without NET: a host is a folder
+//                   on the card, /FujiNet/Hosts/<host name>/, and a network
+//                   unit echoes what it is sent.
+//
+// Every call may answer FNIO_BUSY: the caller calls it again, with the same
+// arguments, on a later pass of the main loop, until it doesn't. A call is
+// never left half done for another one, but a caller may give up on one
+// (fnio_cancel) and start another.
+#pragma once
+#include <stdbool.h>
+#include <stdint.h>
+
+enum {
+    FNIO_OK = 0,
+    FNIO_BUSY = 1,
+    FNIO_ERR = -1,          // the host said no, or the request failed
+    FNIO_NONE = -2,         // no such file or folder (or past a folder's last entry)
+    FNIO_OFFLINE = -3,      // the host can't be reached: no adapter, no Wi-Fi, no answer
+};
+
+// ---- hosts (TNFS servers) ---------------------------------------------------------
+#define FNIO_NAME 128       // a folder entry's name, with its 0
+
+typedef struct {
+    uint32_t size, mtime;   // mtime: seconds since 1970, 0 if the host doesn't say
+    bool dir;
+} fnio_stat_t;
+
+typedef struct {
+    char name[FNIO_NAME];
+    uint32_t size, mtime;
+    bool dir;
+} fnio_ent_t;
+
+// The host answers (TNFS: a mount): FNIO_OK, or FNIO_OFFLINE / FNIO_NONE.
+int fnio_host(const char *host);
+// A file's or folder's size and time. path: "/ATARI/Games/Jumpman.atr"
+int fnio_stat(const char *host, const char *path, fnio_stat_t *st);
+// The whole file into to, max bytes at most: FNIO_OK with *got its size
+int fnio_get(const char *host, const char *path, uint8_t *to, uint32_t max, uint32_t *got);
+// Entry k (from 0) of a folder, in the host's own order: FNIO_NONE past the last.
+// Asking for k + 1 after k is the quick way through.
+int fnio_dir(const char *host, const char *path, uint32_t k, fnio_ent_t *e);
+
+// ---- network units (N1: to N8:) ----------------------------------------------------
+// One command to a unit, as the adapter's FUJI transaction takes it: the
+// unit ($71 to $78), the SIO command, aux1 and aux2, and the data frame from
+// the Atari (len bytes, or none). Its answer: *ack false for a NAK; else
+// *status (1, or one of FujiNet's error numbers: 144 and up) and up to want
+// bytes of data in reply, *got of them.
+int fnio_net(uint8_t unit, uint8_t cmd, uint8_t aux1, uint8_t aux2, const uint8_t *data, uint16_t len,
+             uint8_t *reply, uint16_t want, uint16_t *got, bool *ack, uint8_t *status);
+
+// Give up on the call running, if one is
+void fnio_cancel(void);
+// The Atari restarted, or the FujiNet was reset: every unit closed
+void fnio_reset(void);
+
+// The calls' own state, size bytes at mem (the FujiNet's, in PSRAM)
+uint32_t fnio_size(void);
+void fnio_init(void *mem);
