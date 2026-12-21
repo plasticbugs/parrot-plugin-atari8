@@ -5,9 +5,10 @@
 // Two files answer these calls, one or the other:
 //   a8fnio_net.c    the cart's Wi-Fi adapter (built with NET, as the plugin
 //                   is): a host is a TNFS server, fnio_stat cvnet_stat() of
-//                   a tnfs:// URL and fnio_get cvnet_get() of one, and a
-//                   network unit is the adapter's (cvnet_fuji()). fnio_dir
-//                   answers FNIO_NOLIST until the kit's TNFS lists folders.
+//                   a tnfs:// URL, fnio_get cvnet_get() of one and fnio_dir
+//                   the adapter's listing of a folder (FNIO_NOLIST from an
+//                   adapter older than Parrot Wi-Fi 0.2.2), and a network
+//                   unit is the adapter's (cvnet_fuji()).
 //   a8fnio_local.c  stand-ins, for a build without NET: a host is a folder
 //                   on the card, /FujiNet/Hosts/<host name>/, and a network
 //                   unit echoes what it is sent.
@@ -54,6 +55,17 @@ int fnio_get(const char *host, const char *path, uint8_t *to, uint32_t max, uint
 // is there but can't be listed this way (the FujiNet then lists the disks
 // from it that it has kept on the card).
 int fnio_dir(const char *host, const char *path, uint32_t k, fnio_ent_t *e);
+
+// ---- the Wi-Fi ----------------------------------------------------------------------
+typedef struct {
+    bool known;             // the network's details below (else 0): online, and an adapter that says
+    uint8_t ip[4], netmask[4], gateway[4], dns[4], bssid[6];
+    uint8_t mac[6];         // the adapter's own, whenever it says (0 if not)
+} fnio_wifi_t;
+
+// The Wi-Fi's details, for CONFIG's page about the adapter: FNIO_OK with *w
+// filled, its unknown parts 0
+int fnio_wifi(fnio_wifi_t *w);
 
 // ---- network units (N1: to N8:) ----------------------------------------------------
 // One command to a unit, as the adapter's FUJI transaction takes it: the

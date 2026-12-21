@@ -197,6 +197,12 @@ int fnio_net(uint8_t unit, uint8_t cmd, uint8_t aux1, uint8_t aux2, const uint8_
     return FNIO_OK;
 }
 
+// No adapter: nothing known
+int fnio_wifi(fnio_wifi_t *w) {
+    memset(w, 0, sizeof *w);
+    return FNIO_OK;
+}
+
 void fnio_cancel(void) { L->open_dir = L->getting = false; }
 
 void fnio_reset(void) {

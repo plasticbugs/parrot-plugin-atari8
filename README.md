@@ -82,15 +82,17 @@ The plugin can be a FujiNet, the network adapter for Atari computers. FujiNet's 
 
 - Copy CONFIG, `autorun.atr`, to `/FujiNet/Atari 800/` on the card. It comes with FujiNet's firmware, in `data/fs/atari/` at <https://github.com/FujiNetWIFI/fujinet-firmware>.
 - The next time the plugin starts (any game, or from the Plugins page), it puts a "(FujiNet)" entry at the top of `/ATARI8`. Press A on it to start CONFIG, as an Atari with a FujiNet does when it's switched on.
-- For the network, plug the cart's Wi-Fi adapter (Parrot Wi-Fi 0.2.1 or later) into the powered hub. Without it, disks on the card still work.
+- For the network, plug the cart's Wi-Fi adapter (Parrot Wi-Fi 0.2.1 or later, 0.2.2 to list servers' folders) into the powered hub. Without it, disks on the card still work.
 
 In CONFIG:
 
 - Host 1, SD, is the card. Pick a disk there, put it in a drive, and boot it with OPTION.
-- The other hosts are TNFS servers. Their folders can't be listed yet. A server's folder shows "(can't list this server yet)" and the disks from it you have used before. A program that names a disk on a server, such as FujiNet's lobby, can still mount it.
+- The other hosts are TNFS servers. Pick one to see its folders and disks. With Parrot Wi-Fi 0.2.1 a server's folder shows "(update Parrot Wi-Fi to list)" and the disks from it you have used before. Online Updater 0.2.3 puts 0.2.2 on the adapter. A program that names a disk on a server, such as FujiNet's lobby, can mount it either way.
+- With no network, a server's folder shows "(server out of reach)" and the disks from it you have used before.
 - L starts FujiNet's game lobby, fetched from tnfs.fujinet.online. Pick a game there and its program is fetched and started.
 - A disk from a server is kept on the card, in `/FujiNet/Atari 800/` under the server's name. It's checked against the server each time and fetched again when it has changed. With no network, the kept copy is used.
 - Disks are read only, so what a program writes to one isn't saved.
+- C shows the adapter's network, address, gateway, DNS server and MAC address.
 - The hosts and drives are saved in `/FujiNet/Settings/fnconfig.ini`. App keys are files in `/FujiNet/Settings/` too, the same ones the cart's other FujiNet games use.
 
 The FujiNet's clock gets the time from a time server, pool.ntp.org, through the Wi-Fi adapter. Without the adapter it has no time, and a program that asks gets an error. To set your time zone, put a `timezone=` line under `[General]` in `fnconfig.ini`, in the form FujiNet uses: `timezone=PST8PDT,M3.2.0,M11.1.0` for the US Pacific coast, `timezone=CET-1CEST,M3.5.0,M10.5.0/3` for central Europe. Without one the time is UTC. `sntpserver=` under `[Network]` names another time server.
@@ -146,8 +148,8 @@ ninja -C build
 ```
 
 - `test/run.sh atari8 atari8-open atari8-usb atari8-5200` tries it on a model of the console (docs/testing.md)
-- `test/run.sh atari8-fujinet atari8-fujinet-serial atari8-fujinet-host` tries the FujiNet with the Wi-Fi adapter's model (test/wifi), and `A8_FUJINET_CONFIG=autorun.atr test/run.sh atari8-fujinet-config` with FujiNet's CONFIG
-- `A8_FUJINET_LIVE=1 A8_FUJINET_CONFIG=autorun.atr test/run.sh atari8-fujinet-lobby` goes on the internet: FujiNet's lobby from its server, and a game started from it, up to the game's title. It only reads (TNFS reads and HTTP GETs), and the game can't reach its own server
+- `test/run.sh atari8-fujinet atari8-fujinet-serial atari8-fujinet-host atari8-fujinet-plain atari8-fujinet-old` tries the FujiNet with the Wi-Fi adapter's model (test/wifi), and `A8_FUJINET_CONFIG=autorun.atr test/run.sh atari8-fujinet-config` with FujiNet's CONFIG
+- `A8_FUJINET_LIVE=1 A8_FUJINET_CONFIG=autorun.atr test/run.sh atari8-fujinet-lobby` goes on the internet: FujiNet's lobby from its server, and a game started from it, up to the game's title. It only reads (TNFS reads and HTTP GETs), and the game can't reach its own server. `atari8-fujinet-list` lists tnfs.fujinet.online's ATARI folder in CONFIG, TNFS reads only
 - `-DA8_NET=OFF` builds it without the Wi-Fi adapter
 - `test/bench.sh GAME.xex 900 150` times it on a model of the cart's processor at 150 MHz (tools/armcount)
 - `tools/a8palette/build.sh` makes `src/a8palette.h` from atari800's palette code

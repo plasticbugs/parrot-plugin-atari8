@@ -92,6 +92,7 @@ typedef struct {
     disk_job_t dj;
     fnio_ent_t de;                  // a server's folder entry
     char filter[64];                // OPEN_DIRECTORY's ("*.atr")
+    char kept_host[32], kept_pa[PATHMAX], kept_filter[64];  // the server's folder listed last
     char tz[64], alt_tz[64];        // the clock's time zones: the settings', and one a program set
     char sntp[64];                  // the time server
     fs_dir_t dir;                   // an SD folder being listed
@@ -463,21 +464,32 @@ static void adapter(adapter_t *a) {
 #endif
 }
 
-static void adapter_config(uint8_t *o, bool extended) {
+static void ip_text(char *o, const uint8_t *ip) { snprintf(o, 16, "%u.%u.%u.%u", ip[0], ip[1], ip[2], ip[3]); }
+static void mac_text(char *o, const uint8_t *m) {
+    snprintf(o, 18, "%02X:%02X:%02X:%02X:%02X:%02X", m[0], m[1], m[2], m[3], m[4], m[5]);
+}
+
+// (w: the Wi-Fi's details, fnio_wifi(): 0 where the adapter doesn't say)
+static void adapter_config(uint8_t *o, bool extended, const fnio_wifi_t *w) {
     adapter_t a;
     adapter(&a);
     // ssid[33] hostname[64] localIP[4] gateway[4] netmask[4] dnsIP[4] mac[6] bssid[6] fn_version[15]
     snprintf((char *)o, 33, "%s", a.online ? a.ssid : "NOT CONNECTED");
     snprintf((char *)o + 33, 64, "parrotcart");
     memcpy(o + 97, a.ip, 4);
+    memcpy(o + 101, w->gateway, 4);
+    memcpy(o + 105, w->netmask, 4);
+    memcpy(o + 109, w->dns, 4);
+    memcpy(o + 113, w->mac, 6);
+    memcpy(o + 119, w->bssid, 6);
     snprintf((char *)o + 125, 15, "%.14s", a.version);
     if (extended) {   // sLocalIP[16] sGateway[16] sNetmask[16] sDnsIP[16] sMacAddress[18] sBssid[18]
-        snprintf((char *)o + 140, 16, "%u.%u.%u.%u", a.ip[0], a.ip[1], a.ip[2], a.ip[3]);
-        strcpy((char *)o + 156, "0.0.0.0");
-        strcpy((char *)o + 172, "0.0.0.0");
-        strcpy((char *)o + 188, "0.0.0.0");
-        strcpy((char *)o + 204, "00:00:00:00:00:00");
-        strcpy((char *)o + 222, "00:00:00:00:00:00");
+        ip_text((char *)o + 140, a.ip);
+        ip_text((char *)o + 156, w->gateway);
+        ip_text((char *)o + 172, w->netmask);
+        ip_text((char *)o + 188, w->dns);
+        mac_text((char *)o + 204, w->mac);
+        mac_text((char *)o + 222, w->bssid);
     }
 }
 
@@ -510,7 +522,7 @@ static const cmd_t FUJI[] = {       // $70 (fujiCommandID.h); the rest are NAKed
     {0xF1, 0x80, 304, SLOW},        // WRITE_DEVICE_SLOTS
     {0xEA, 0x40, 1, QUICK},         // GET_WIFI_ENABLED
     {0xE9, 0x00, 0, SLOW},          // UNMOUNT_IMAGE
-    {0xE8, 0x40, 140, QUICK},       // GET_ADAPTERCONFIG
+    {0xE8, 0x40, 140, SLOW},        // GET_ADAPTERCONFIG
     {0xE6, 0x00, 0, QUICK},         // UNMOUNT_HOST
     {0xE5, 0x40, 2, QUICK},         // GET_DIRECTORY_POSITION
     {0xE4, 0x00, 0, QUICK},         // SET_DIRECTORY_POSITION
@@ -527,7 +539,7 @@ static const cmd_t FUJI[] = {       // $70 (fujiCommandID.h); the rest are NAKed
     {0xD7, 0x00, 0, SLOW},          // MOUNT_ALL
     {0xD6, 0x00, 0, SLOW},          // SET_BOOT_MODE
     {0xD3, 0x40, 4, QUICK},         // RANDOM_NUMBER
-    {0xC4, 0x40, 240, QUICK},       // GET_ADAPTERCONFIG_EXTENDED
+    {0xC4, 0x40, 240, SLOW},        // GET_ADAPTERCONFIG_EXTENDED
     {0xBB, 0x40, 37, QUICK},        // GENERATE_GUID
     {0x53, 0x40, 4, QUICK},         // STATUS
     {0x3F, 0x40, 1, QUICK},         // HSIO_INDEX
@@ -593,6 +605,11 @@ static void device_slots(uint8_t *o) {
 static int dir_n, dir_pos, dir_first;     // dir_first: entries before it (a note) stay first
 static bool dir_open;
 static uint32_t names_at;
+// CONFIG opens a folder again at each move of its cursor. The server's
+// folder listed last is listed again only when it wasn't asked for in
+// the last KEEP_US (kept_at 0: nothing kept, or the listing had a note).
+#define KEEP_US 30000000u
+static uint32_t kept_at;
 #define filter (F->filter)
 
 static int lower(int c) { return c >= 'A' && c <= 'Z' ? c + 32 : c; }
@@ -903,6 +920,7 @@ static int run(void) {
         fnio_reset();
         units_open = 0;
         dir_open = false;
+        kept_at = 0;
         ak.creator = 0;
         ak.mode = -1;
         return 'C';
@@ -940,8 +958,13 @@ static int run(void) {
         io[0] = a.online;
         return 'C';
     }
-    case 0xE8: adapter_config(io, false); return 'C';       // GET_ADAPTERCONFIG
-    case 0xC4: adapter_config(io, true); return 'C';        // GET_ADAPTERCONFIG_EXTENDED
+    case 0xE8:                                              // GET_ADAPTERCONFIG
+    case 0xC4: {                                            // GET_ADAPTERCONFIG_EXTENDED
+        fnio_wifi_t w;                                      // (the adapter asked: Parrot Wi-Fi 0.2.2)
+        if (fnio_wifi(&w) == FNIO_BUSY) return 0;
+        adapter_config(io, rq.cmd == 0xC4, &w);
+        return 'C';
+    }
     case 0xF4: memcpy(io, F->host, 256); return 'C';        // READ_HOST_SLOTS
     case 0xF3:                                              // WRITE_HOST_SLOTS
         memcpy(F->host, io, 256);
@@ -999,6 +1022,14 @@ static int run(void) {
             snprintf(F->pa, sizeof F->pa, "%.255s", path[0] ? path : "/");
             const size_t k = strlen(F->pa);
             if (k > 1 && F->pa[k - 1] == '/') F->pa[k - 1] = 0;
+            if (kept_at && !is_sd(h) && time_us_32() - kept_at < KEEP_US && !strcmp(F->kept_host, h) &&
+                !strcmp(F->kept_pa, F->pa) && !strcmp(F->kept_filter, filter)) {
+                kept_at = time_us_32() | 1;
+                dir_pos = 0;
+                dir_open = true;
+                return 'C';
+            }
+            kept_at = 0;
             dir_open = false;
             dir_n = dir_pos = dir_first = 0;
             names_at = 0;
@@ -1026,7 +1057,7 @@ static int run(void) {
                 if (r == FNIO_NONE) break;
                 if (r == FNIO_NOLIST && rq.k == 0) {        // can't be listed: the disks kept from it
                     rq.step = 4;
-                    dir_note("(can't list this server yet)");
+                    dir_note("(update Parrot Wi-Fi to list)");
                     break;
                 }
                 if (r != FNIO_OK) return 'E';
@@ -1051,6 +1082,13 @@ static int run(void) {
         }
         dir_sort();
         dir_open = true;
+        const size_t n = strlen(F->pa) + 1;
+        if (!is_sd(h) && dir_first == 0 && n <= PATHMAX) {    // (not a note's: it may be online soon)
+            snprintf(F->kept_host, sizeof F->kept_host, "%s", h);
+            memcpy(F->kept_pa, F->pa, n);
+            memcpy(F->kept_filter, filter, sizeof F->kept_filter);
+            kept_at = time_us_32() | 1;
+        }
         return 'C';
     }
     case 0xF6:                                              // READ_DIR_ENTRY: aux1 its length, aux2 flags
@@ -1331,6 +1369,7 @@ void a8fuji_reset(bool cold) {
     if (cold) {
         fnio_reset();
         units_open = 0;
+        kept_at = 0;
         F->alt_tz[0] = 0;
     } else if (rq.state == R_RUN) {
         fnio_cancel();

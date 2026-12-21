@@ -64,6 +64,6 @@ endif()
 set_property(SOURCE ${PARROTCART_SDK}/sdplayer/fsro.c TARGET_DIRECTORY atari_8_bit APPEND PROPERTY COMPILE_OPTIONS -Os)
 
 # The plugin (docs/plugin-rules.md). HEAP: the core and fmemopen() use malloc.
-cvcart_plugin(atari_8_bit ID parrotcart.atari8 NAME "Atari 8-bit" VERSION 0.2.1 BY "Parrot Cart"
+cvcart_plugin(atari_8_bit ID parrotcart.atari8 NAME "Atari 8-bit" VERSION 0.2.2 BY "Parrot Cart"
               ICON src/icon.txt README README.md FILE ATARI8.CVP HEAP
               HOME /ATARI8 OPENS .xex .com .exe .atr .xfd .car .a52 .fuji FILE_ICON src/file_icon.txt)

@@ -14,9 +14,9 @@
 // different call in the meantime cancels the one running.
 //
 // The adapter's limits: a FUJI payload is 320 bytes at most and an answer
-// 1,022, so a longer WRITE or READ goes as several transactions; TNFS is
-// STAT and GET only, so a server's folder can't be listed (fnio_dir says
-// so with FNIO_NOLIST, until the kit has a call for it).
+// 1,022, so a longer WRITE or READ goes as several transactions. A server's
+// folder is listed with Parrot Wi-Fi 0.2.2 or later (CVNET_FEAT_TNFS_DIR):
+// with an older adapter fnio_dir answers FNIO_NOLIST.
 #include "cvusb.h"
 #if CVUSB_NET
 #include <stdio.h>
@@ -25,7 +25,7 @@
 #include "cvnet.h"
 #include "a8fnio.h"
 
-enum { K_NONE, K_STAT, K_GET, K_NET };
+enum { K_NONE, K_STAT, K_GET, K_NET, K_INFO };
 
 typedef struct {
     // the request running: what it is, its URL (STAT and GET), where a GET goes
@@ -43,7 +43,15 @@ typedef struct {
     uint16_t want, rgot;            // a READ's bytes, and how many came
     uint16_t chunk;
     bool reset_done;                // FUJI RESET sent since the adapter came, or the Atari restarted
+    // the folder being listed: its URL, where it is, and the entries read
+    uint8_t dir;                    // D_NONE, D_OPENING, D_READING, D_OPEN
+    bool dir_have, dir_end;         // entries in dir_buf still to take, and they're the folder's last
+    uint32_t dir_k;                 // the entry cvnet_dir_next() gives next
+    char dir_url[300];
+    uint8_t dir_buf[CVNET_DIR_BUF_MAX];
+    cvnet_wifi_info_t info;         // cvnet_wifi_info()'s answer
 } net_t;
+enum { D_NONE, D_OPENING, D_READING, D_OPEN };
 static net_t *N;
 
 void fnio_init(void *mem) {
@@ -93,8 +101,10 @@ static int failed(int r, const cvnet_job_t *j) {
 // or how it went. start() starts it, as cvnet_stat() or cvnet_get() do.
 static int request(uint8_t kind, const char *url, int (*start)(void)) {
     if (N->kind != kind || strcmp(N->url, url) != 0) {
-        if (N->kind == K_STAT || N->kind == K_GET) cvnet_cancel();
+        if (N->kind == K_STAT || N->kind == K_GET || N->kind == K_INFO || N->dir == D_OPENING || N->dir == D_READING)
+            cvnet_cancel();
         N->kind = K_NONE;
+        N->dir = D_NONE;
         if (cvnet_job(NULL) == CVNET_BUSY) return FNIO_BUSY;       // (another's request: wait for it)
         snprintf(N->url, sizeof N->url, "%s", url);
         const int r = start();
@@ -167,11 +177,91 @@ int fnio_get(const char *host, const char *path, uint8_t *to, uint32_t max, uint
     return FNIO_OK;
 }
 
-// (When the kit's TNFS lists a folder, entry k comes from it here, and an
-// adapter too old for it answers FNIO_NOLIST, as this does now.)
+// A folder through the adapter's listing (cvnet_dir_open), a batch of
+// entries at a time into dir_buf. Entry k after entry k - 1 takes the next
+// from the batch; an entry before the last one given starts again.
+static int dir_failed(int r, const cvnet_job_t *j) {
+    N->dir = D_NONE;
+    if (r == CVNET_E_OLD) return FNIO_NOLIST;
+    r = failed(r, j);
+    return r == FNIO_NONE ? FNIO_ERR : r;       // (the folder went away since its STAT)
+}
+
 int fnio_dir(const char *host, const char *path, uint32_t k, fnio_ent_t *e) {
-    (void)host, (void)path, (void)k, (void)e;
-    return FNIO_NOLIST;
+    char url[300];
+    if (!url_of(host, path, url, sizeof url)) return FNIO_ERR;
+    if (N->dir == D_NONE || k < N->dir_k || strcmp(N->dir_url, url) != 0) {
+        const int c = can(CVNET_FEAT_TNFS);
+        if (c != FNIO_OK) return c;
+        if (!(cvnet_adapter_features() & CVNET_FEAT_TNFS_DIR)) return FNIO_NOLIST;     // (Parrot Wi-Fi 0.2.1)
+        if (N->kind == K_STAT || N->kind == K_GET || N->kind == K_INFO || N->dir == D_OPENING || N->dir == D_READING)
+            cvnet_cancel();
+        N->kind = K_NONE;
+        N->url[0] = 0;
+        N->dir = D_NONE;
+        if (cvnet_job(NULL) == CVNET_BUSY) return FNIO_BUSY;
+        const int r = cvnet_dir_open(url);      // (it closes the folder listed before)
+        if (r == CVNET_E_BUSY) return FNIO_BUSY;
+        if (r != CVNET_BUSY) return dir_failed(r, &(cvnet_job_t){0});
+        snprintf(N->dir_url, sizeof N->dir_url, "%s", url);
+        N->dir = D_OPENING;
+        N->dir_k = 0;
+        N->dir_have = N->dir_end = false;
+    }
+    for (;;) {
+        if (N->dir == D_OPENING || N->dir == D_READING) {
+            cvnet_job_t j;
+            const int r = cvnet_job(&j);
+            if (r == CVNET_BUSY) return FNIO_BUSY;
+            if (r != CVNET_OK) return dir_failed(r, &j);
+            if (N->dir == D_READING) {
+                N->dir_have = true;
+                N->dir_end = cvnet_dir_end();
+            }
+            N->dir = D_OPEN;
+        }
+        cvnet_dirent_t d;
+        while (N->dir_have && cvnet_dir_next(&d)) {
+            const size_t n = strlen(d.name);
+            if (n >= FNIO_NAME) continue;       // too long to open by: left out, and not counted
+            if (N->dir_k++ < k) continue;
+            memcpy(e->name, d.name, n + 1);
+            e->size = d.size;
+            e->mtime = d.modified;
+            e->dir = (d.flags & CVNET_DIR_FOLDER) != 0;
+            return FNIO_OK;
+        }
+        N->dir_have = false;
+        if (N->dir_end) {                       // past the last: the listing closed
+            if (cvnet_dir_close() != CVNET_E_BUSY) N->dir = D_NONE;
+            return FNIO_NONE;
+        }
+        const int r = cvnet_dir_read(N->dir_buf, sizeof N->dir_buf, 0);
+        if (r == CVNET_E_BUSY) return FNIO_BUSY;
+        if (r != CVNET_BUSY) return dir_failed(r, &(cvnet_job_t){0});
+        N->dir = D_READING;
+    }
+}
+
+// ---- the Wi-Fi ----------------------------------------------------------------------
+static int start_info(void) { return cvnet_wifi_info(&N->info); }
+
+int fnio_wifi(fnio_wifi_t *w) {
+    memset(w, 0, sizeof *w);
+    if (!cvnet_adapter() || !(cvnet_adapter_features() & CVNET_FEAT_WIFI_INFO)) return FNIO_OK;
+    const int r = request(K_INFO, "", start_info);
+    if (r == FNIO_BUSY) return FNIO_BUSY;
+    if (r != FNIO_OK) return FNIO_OK;           // (not known)
+    const cvnet_wifi_info_t *i = &N->info;
+    memcpy(w->mac, i->mac, 6);
+    if (!i->known) return FNIO_OK;
+    w->known = true;
+    memcpy(w->ip, i->ip, 4);
+    memcpy(w->netmask, i->netmask, 4);
+    memcpy(w->gateway, i->gateway, 4);
+    memcpy(w->dns, i->dns, 4);
+    memcpy(w->bssid, i->bssid, 6);
+    return FNIO_OK;
 }
 
 // ---- N1: to N8: -------------------------------------------------------------------
@@ -280,7 +370,9 @@ int fnio_net(uint8_t unit, uint8_t cmd, uint8_t aux1, uint8_t aux2, const uint8_
 }
 
 void fnio_cancel(void) {
-    if (N->kind == K_STAT || N->kind == K_GET) cvnet_cancel();
+    if (N->kind == K_STAT || N->kind == K_GET || N->kind == K_INFO || N->dir == D_OPENING || N->dir == D_READING)
+        cvnet_cancel();
+    N->dir = D_NONE;
     if (N->net_out) cvnet_fuji_cancel();
     N->net_out = false;
     N->kind = K_NONE;

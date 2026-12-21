@@ -13,16 +13,25 @@
 #                     must be NAKed (DSTATS 139). Then the clock ($45), its
 #                     time from the time server test/run.sh starts (NTP_TIME
 #                     below, UTC) in fnconfig.ini's zone (NTP_ZONE), and in
-#                     one the program sets. All right: a green screen
-#                     and a tone of AUDF 36. A step that went wrong: a red
-#                     screen and a tone of AUDF 100 + 8 * the step (1 to 16).
+#                     one the program sets. Then CONFIG's page about the
+#                     adapter (GET_ADAPTERCONFIG_EXTENDED): the model's
+#                     gateway, netmask, DNS, MAC and BSSID. All right: a
+#                     green screen and a tone of AUDF 36. A step that went
+#                     wrong: a red screen and a tone of AUDF 100 + 8 * the
+#                     step (1 to 18).
 #   DIR/hosttest.xex  a disk from a server: host slot 2 set to HOST (a TNFS
 #                     server, "127.0.0.1:PORT"), /ATARI/FNTEST.ATR from it
 #                     set in D2's slot and mounted, its first sector read
 #                     through D2, and D2's slot read back; then the
-#                     server's /ATARI/ folder: a note first (it can't be
-#                     listed, or it's out of reach), then FNTEST.ATR, the
-#                     copy kept on the card. The same tones.
+#                     server's /ATARI/ folder, listed: the folder GAMES/,
+#                     FNTEST.ATR and the end (.hidden left out), and opened
+#                     again, as CONFIG does at each move of its cursor (the
+#                     FujiNet keeps the listing). The same tones.
+#   DIR/hostold.xex   the same with an adapter that can't list a folder
+#                     (Parrot Wi-Fi 0.2.1): the note "(update Parrot Wi-Fi
+#                     to list)", then FNTEST.ATR, the copy kept on the card.
+#   DIR/hostoff.xex   the same with no adapter: the note "(server out of
+#                     reach)", then the copy kept on the card.
 #
 # The app key is creator $1234, app 1, key 2: the plugin keeps it in
 # /FujiNet/Settings/12340102.key, "HELLO PARROT".
@@ -226,20 +235,28 @@ def fuji_program(echo_port):
         ('clk_tzlen', (0x45, ord('L'), 0x40, 'lbuf', 1, 0, 0), ('lbuf', bytes([len(NTP_ZONE) + 1])), 1),
         ('clk_settz', (0x45, 0x99, 0x80, 'zone', len(ALT_ZONE), len(ALT_ZONE), 0), None, 1),
         ('clk_alt', (0x45, 0x93, 0x40, 'tbuf', 6, 1, 0), ('tbuf', bytes([21, 12, 26, 23, 34, 56])), 1),
+        # (the model's pretend network, test/wifi/model/host/model.c: gateway
+        # and DNS 192.168.4.1, netmask 255.255.255.0, MAC 02:50:57:00:00:01,
+        # BSSID 02:00:00:00:00:01; at 101 in the answer, and as text at 204)
+        ('adapter', (0x70, 0xC4, 0x40, 'acfg', 240, 0, 0),
+         ('acfg2', bytes([192, 168, 4, 1, 255, 255, 255, 0, 192, 168, 4, 1, 2, 0x50, 0x57, 0, 0, 1, 2, 0, 0, 0, 0, 1])), 1),
+        ('adapter_s', (0x70, 0xC4, 0x40, 'acfg', 240, 0, 0), ('acfg3', b'02:50:57:00:00:01\0'), 1),
     ]
     data = [('ak_w', [0x34, 0x12, 0x01, 0x02, 0x01, 0x00]),       # creator $1234, app 1, key 2, write
             ('ak_r', [0x34, 0x12, 0x01, 0x02, 0x00, 0x00]),       # ... read
             ('keydata', b'HELLO PARROT'.ljust(64, b'\0')),
             ('echo', b'PARROT'), ('spec', f'N:TCP://127.0.0.1:{echo_port}/'.encode().ljust(256, b'\0')),
             ('sbuf', bytes(4)), ('nbuf', bytes(6)), ('rbuf', bytes(66)),
-            ('tbuf', bytes(6)), ('ibuf', bytes(25)), ('lbuf', bytes(1)), ('zone', ALT_ZONE.encode())]
+            ('tbuf', bytes(6)), ('ibuf', bytes(25)), ('lbuf', bytes(1)), ('zone', ALT_ZONE.encode()),
+            ('acfg', bytes(101)), ('acfg2', bytes(204 - 101)), ('acfg3', bytes(240 - 204))]
     return program(steps, data)
 
 
-def host_program(host):
+def host_program(host, entries):
     # D2 from host slot 2 (fujinet.online: the stand-in's folder on the card),
     # /ATARI/FNTEST.ATR, to read; mounted; its first sector read through D2
-    # (DDEVIC $32 with DUNIT 1, as the OS adds them); D2's slot read back
+    # (DDEVIC $32 with DUNIT 1, as the OS adds them); D2's slot read back;
+    # then /ATARI/'s entries, each starting with the bytes given
     steps = [
         ('set_hosts', (0x70, 0xF3, 0x80, 'hosts', 256, 0, 0), None, 1),
         ('set_path', (0x70, 0xE2, 0x80, 'path', 256, 1, 0x11), None, 1),
@@ -247,10 +264,14 @@ def host_program(host):
         ('read_sec', (0x32, ord('R'), 0x40, 'sec', 128, 1, 0), ('sec', bytes([0x00, 0x01, 0x00, 0x07])), 1),
         ('rd_slots', (0x70, 0xF2, 0x40, 'slots', 304, 0, 0), ('slots2', bytes([1, 0x41]) + b'FNTEST.ATR\0'), 1),
         ('open_dir', (0x70, 0xF7, 0x80, 'dpath', 256, 1, 0), None, 1),
-        ('dir_note', (0x70, 0xF6, 0x40, 'ent', 36, 36, 0), ('ent', b'('), 1),
-        ('dir_kept', (0x70, 0xF6, 0x40, 'ent', 36, 36, 0), ('ent', b'FNTEST.ATR\0'), 1),
-        ('close_dir', (0x70, 0xF5, 0x00, 'ent', 0, 0, 0), None, 1),
     ]
+    for i, e in enumerate(entries):
+        steps.append((f'dir_{i}', (0x70, 0xF6, 0x40, 'ent', 36, 36, 0), ('ent', e), 1))
+    steps.append(('close_dir', (0x70, 0xF5, 0x00, 'ent', 0, 0, 0), None, 1))
+    # opened again, as CONFIG does at each move of its cursor: the same first entry
+    steps.append(('open_again', (0x70, 0xF7, 0x80, 'dpath', 256, 1, 0), None, 1))
+    steps.append(('dir_again', (0x70, 0xF6, 0x40, 'ent', 36, 36, 0), ('ent', entries[0]), 1))
+    steps.append(('close_again', (0x70, 0xF5, 0x00, 'ent', 0, 0, 0), None, 1))
     data = [('hosts', b'SD'.ljust(32, b'\0') + host.encode().ljust(32, b'\0') + bytes(192)),
             ('path', b'/ATARI/FNTEST.ATR'.ljust(256, b'\0')), ('sec', bytes(128)),
             ('slots', bytes(38)), ('slots2', bytes(304 - 38)),
@@ -263,7 +284,11 @@ if __name__ == '__main__':
     os.makedirs(out, exist_ok=True)
     open(os.path.join(out, 'fntest.atr'), 'wb').write(boot_disk())
     open(os.path.join(out, 'fujitest.xex'), 'wb').write(fuji_program(int(sys.argv[2]) if len(sys.argv) > 2 else 0))
-    open(os.path.join(out, 'hosttest.xex'), 'wb').write(host_program(sys.argv[3] if len(sys.argv) > 3 else 'fujinet.online'))
+    host = sys.argv[3] if len(sys.argv) > 3 else 'fujinet.online'
+    for name, entries in (('hosttest', [b'GAMES/\0', b'FNTEST.ATR\0', b'\x7f\x7f']),
+                          ('hostold', [b'(update Parrot Wi-Fi to list)\0', b'FNTEST.ATR\0']),
+                          ('hostoff', [b'(server out of reach)\0', b'FNTEST.ATR\0'])):
+        open(os.path.join(out, name + '.xex'), 'wb').write(host_program(host, entries))
     # fnconfig.ini for fujitest.xex: the zone, and the time server (NTP_PORT in
     # the environment: test/run.sh's, on 127.0.0.1); always 4096 bytes, as the
     # plugin keeps it

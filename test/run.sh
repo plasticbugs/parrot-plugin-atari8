@@ -364,6 +364,8 @@ card_file() (
 # $out/fn-tnfs) on 127.0.0.1, the only address the model's FujiNet reaches.
 # fuji_net_start sets fn_echo and fn_tnfs (their ports) and PC_NET;
 # fuji_net_stop stops them all. Without the model: fn_model is empty.
+# fn_opts: more of the model's options (--allow HOST, --act-as 0.2.1);
+# fn_tnfs_opts: the TNFS server's (--plain).
 fuji_net_start() {
     fn_model=$("$kit/test/wifi/build.sh" "$out/wifi-model/parrotwifi-model" 2>/dev/null) || fn_model=
     [ -n "$fn_model" ] || return 0
@@ -381,7 +383,8 @@ s = socketserver.ThreadingTCPServer(("127.0.0.1", 0), Echo)
 open(sys.argv[1], "w").write(str(s.server_address[1]))
 s.serve_forever()' "$out/fn-echo-port" &
     fn_echo_pid=$!
-    python3 -I "$kit/test/wifi/tnfsserv.py" "$out/fn-tnfs" "$out/fn-tnfs-port" &
+    # shellcheck disable=SC2086
+    python3 -I "$kit/test/wifi/tnfsserv.py" ${fn_tnfs_opts:-} "$out/fn-tnfs" "$out/fn-tnfs-port" &
     fn_tnfs_pid=$!
     # a time server (SNTP) on 127.0.0.1 whose time is test/fujitest.py's NTP_TIME
     rm -f "$out/fn-ntp-port"
@@ -416,7 +419,7 @@ open(sys.argv[1], "wb").write(r + bytes([c & 255, c >> 8]))' "$out/fn-creds"
     cd "$out"                   # (a socket's path must be short: fn.sock here)
     rm -f fn.sock
     # shellcheck disable=SC2086
-    "$fn_model" --socket fn.sock --join-ms 30 --creds fn-creds --log fn-model.log ${fn_allow:-} >/dev/null 2>&1 &
+    "$fn_model" --socket fn.sock --join-ms 30 --creds fn-creds --log fn-model.log ${fn_opts:-} >/dev/null 2>&1 &
     fn_model_pid=$!
     i=0; while [ ! -S fn.sock ] && [ $i -lt 100 ]; do i=$((i + 1)); sleep 0.05; done
     export PC_NET=fn.sock
@@ -506,38 +509,113 @@ fi
 if wanted atari8-fujinet-serial; then fuji_keys atari8-fujinet-serial nopatch; fi
 # A disk from a server: test/fujitest.py's host program sets host slot 2
 # to the TNFS server above, puts its /ATARI/FNTEST.ATR in D2, mounts it,
-# reads its first sector and D2's slot back (psg 82 08: all right). The disk
-# is then kept on the card, in /FujiNet/Atari 800/127.0.0.1_PORT/ATARI/
-# (the host's colon as _). Then the same card with no adapter: the kept copy
-# is mounted.
-if wanted atari8-fujinet-host; then
-    rm -rf "$out/fn-tnfs"; mkdir -p "$out/fn-tnfs/ATARI"
+# reads its first sector and D2's slot back, and lists /ATARI/ (the folder
+# GAMES/, then FNTEST.ATR; .hidden left out), twice, the second time from
+# the listing the FujiNet kept (psg 82 08: all right). The
+# disk is then kept on the card, in /FujiNet/Atari 800/127.0.0.1_PORT/ATARI/
+# (the host's colon as _). Then the same card with no adapter: a note, and
+# the kept copy mounted and listed.
+fuji_host_files() {
+    rm -rf "$out/fn-tnfs"; mkdir -p "$out/fn-tnfs/ATARI/GAMES"
     python3 -I "$kit/test/fujitest.py" "$out/fuji"
     cp "$out/fuji/fntest.atr" "$out/fn-tnfs/ATARI/FNTEST.ATR"
+    printf 'not listed\n' > "$out/fn-tnfs/ATARI/.hidden"
+}
+# fuji_host NAME CARD PROGRAM: the host program PROGRAM (hosttest, hostold)
+# on a card of its own, card-CARD.cdr, with the model and the server as
+# fuji_net_start has them
+fuji_host() {
+    rm -f "$out/fn-model.log"
     fuji_net_start
     if [ -z "$fn_model" ]; then
-        echo "atari8-fujinet-host"; echo "  FAIL: test/wifi/build.sh didn't build the adapter's model"; status=1
-    else
-        python3 -I "$kit/test/fujitest.py" "$out/fuji" 0 "127.0.0.1:$fn_tnfs"
-        card "MS-DOS FAT32:MBRSPUD:fujihost" "$out/fuji/hosttest.xex=/ATARI8/HOSTTEST.XEX"
-        # shellcheck disable=SC2086
-        PC_CARD=$out/card-fujihost.cdr PC_OPEN="/ATARI8/HOSTTEST.XEX" PC_END=6000 \
-            run atari8-fujinet-host "$kit/src" $a8opts 'note "HOSTTEST.XEX XL 60/s' 'psg 82 08 91' '!crashed|Won.t|Can.t' 'back to the menu'
-        fuji_net_stop
-        kept="/FujiNet/Atari 800/127.0.0.1_$fn_tnfs/ATARI/FNTEST.ATR"
-        if card_file fujihost "$kept" | cmp -s - "$out/fuji/fntest.atr"; then
-            echo "  the server's disk is kept on the card"
-        else echo "  FAIL: $kept isn't the server's disk"; status=1; fi
-        fsck_card fujihost "MS-DOS FAT32" quiet || status=1
+        echo "$1"; echo "  FAIL: test/wifi/build.sh didn't build the adapter's model"; status=1; return 1
+    fi
+    python3 -I "$kit/test/fujitest.py" "$out/fuji" 0 "127.0.0.1:$fn_tnfs"
+    up=$(printf '%s' "$3" | tr '[:lower:]' '[:upper:]')
+    card "MS-DOS FAT32:MBRSPUD:$2" "$out/fuji/$3.xex=/ATARI8/$up.XEX" "$out/fuji/hostoff.xex=/ATARI8/HOSTOFF.XEX"
+    # shellcheck disable=SC2086
+    PC_CARD=$out/card-$2.cdr PC_OPEN="/ATARI8/$up.XEX" PC_END=6000 \
+        run "$1" "$kit/src" $a8opts "note \"$up.XEX XL 60/s" 'psg 82 08 91' '!crashed|Won.t|Can.t' 'back to the menu'
+    fuji_net_stop
+    kept="/FujiNet/Atari 800/127.0.0.1_$fn_tnfs/ATARI/FNTEST.ATR"
+    if card_file "$2" "$kept" | cmp -s - "$out/fuji/fntest.atr"; then
+        echo "  the server's disk is kept on the card"
+    else echo "  FAIL: $kept isn't the server's disk"; status=1; fi
+    fsck_card "$2" "MS-DOS FAT32" quiet || status=1
+}
+if wanted atari8-fujinet-host; then
+    fuji_host_files
+    if fuji_host atari8-fujinet-host fujihost hosttest; then
+        log_check "$out/fn-model.log" 'tnfs dir: OPENDIRX, 1 folders of 2' || status=1
+        n=$(grep -c 'tnfs dir: OPENDIRX' "$out/fn-model.log")
+        if [ "$n" = 1 ]; then echo "  /ATARI/ listed once, and kept when opened again"
+        else echo "  FAIL: /ATARI/ listed $n times"; status=1; fi
         # the same card, and no adapter: the kept copy
         cp "$out/card-fujihost.cdr" "$out/card-fujioffline.cdr"
         # shellcheck disable=SC2086
-        PC_CARD=$out/card-fujioffline.cdr PC_OPEN="/ATARI8/HOSTTEST.XEX" PC_END=4000 \
-            run atari8-fujinet-offline "$kit/src" $a8opts 'note "HOSTTEST.XEX XL 60/s' 'psg 82 08 91' '!crashed|Won.t|Can.t' 'back to the menu'
+        PC_CARD=$out/card-fujioffline.cdr PC_OPEN="/ATARI8/HOSTOFF.XEX" PC_END=4000 \
+            run atari8-fujinet-offline "$kit/src" $a8opts 'note "HOSTOFF.XEX XL 60/s' 'psg 82 08 91' '!crashed|Won.t|Can.t' 'back to the menu'
+    fi
+fi
+# The same with an older server, without OPENDIRX (the adapter lists it
+# the plain way, in the server's own order: the FujiNet sorts it)
+if wanted atari8-fujinet-plain; then
+    fuji_host_files
+    fn_tnfs_opts=--plain
+    fuji_host atari8-fujinet-plain fujiplain hosttest && { log_check "$out/fn-model.log" 'tnfs dir: no OPENDIRX, the plain way' || status=1; }
+    fn_tnfs_opts=
+fi
+# And with an adapter that can't list a folder (Parrot Wi-Fi 0.2.1): the
+# note "(update Parrot Wi-Fi to list)", then the copy kept on the card
+if wanted atari8-fujinet-old; then
+    fuji_host_files
+    fn_opts="--act-as 0.2.1"
+    fuji_host atari8-fujinet-old fujiold hostold && { log_check "$out/fn-model.log" '!tnfs dir' || status=1; }
+    fn_opts=
+fi
+# FujiNet's CONFIG, live (A8_FUJINET_LIVE=1, and A8_FUJINET_CONFIG): host
+# slot 2 set to tnfs.fujinet.online (fnconfig.ini on the card), its top
+# folder listed, then its third folder (ATARI, as the server has them
+# today), and CONFIG's page about the adapter. TNFS reads only. Pictures:
+# hosts, top, atari, adapter.
+if wanted atari8-fujinet-list; then
+    if [ -z "${A8_FUJINET_LIVE:-}" ] || [ -z "${A8_FUJINET_CONFIG:-}" ] || [ ! -f "$A8_FUJINET_CONFIG" ]; then
+        echo "atari8-fujinet-list"; echo "  (skipped: it needs A8_FUJINET_LIVE=1, for the internet, and A8_FUJINET_CONFIG)"
+    else
+        mkdir -p "$out/fn-tnfs" "$out/fuji"
+        printf 'FujiNet\r\n' > "$out/fuji/entry"
+        printf '[Host1]\nname=SD\n[Host2]\nname=tnfs.fujinet.online\n[Host3]\nname=apps.irata.online\n' > "$out/fuji/list.ini"
+        rm -f "$out/fn-model.log"
+        fn_opts="--allow tnfs.fujinet.online"
+        fuji_net_start
+        fn_opts=
+        if [ -z "$fn_model" ]; then
+            echo "atari8-fujinet-list"; echo "  FAIL: test/wifi/build.sh didn't build the adapter's model"; status=1
+        else
+            card "MS-DOS FAT32:MBRSPUD:fujilist" "$A8_FUJINET_CONFIG=/FujiNet/Atari 800/autorun.atr" \
+                "$out/fuji/entry=/ATARI8/(FujiNet).fuji" "$out/fuji/list.ini=/FujiNet/Settings/fnconfig.ini"
+            # keys (USB HID): 51 down, 28 RETURN, 29 ESC, 06 C
+            k() { printf '%s:keydown=%s %s:keyup=%s ' "$1" "$2" $(($1 + 60)) "$2"; }
+            sc="4000:snap=hosts $(k 4500 51)$(k 5000 28)9000:snap=top $(k 9500 51)$(k 10000 51)$(k 10500 28)"
+            sc="${sc}15000:snap=atari $(k 15500 29)$(k 17000 06)19500:snap=adapter"
+            # shellcheck disable=SC2086
+            PC_REALTIME=1 PC_CARD=$out/card-fujilist.cdr PC_OPEN="/ATARI8/(FujiNet).fuji" PC_END=20000 PC_SCRIPT="$sc" \
+                run atari8-fujinet-list "$kit/src" $a8opts 'note "FujiNet XL 60/s' '!crashed|Won.t|Can.t' 'back to the menu'
+        fi
+        fuji_net_stop
+        if [ -n "$fn_model" ]; then
+            log_check "$out/fn-model.log" 'tnfs tnfs.fujinet.online:16384 /$' 'tnfs dir: OPENDIRX, [0-9]+ folders of [0-9]+' \
+                '!tnfs dir: [0-9]+, tnfs error' || status=1
+            echo "  the listings:" $(grep -o 'tnfs dir: .*' "$out/fn-model.log" | tr '\n' ';')
+            n=$(grep -c 'tnfs dir: OPENDIRX' "$out/fn-model.log")
+            if [ "$n" = 2 ]; then echo "  two listings, the top folder kept while the cursor moved"
+            else echo "  FAIL: $n listings, not 2"; status=1; fi
+            fsck_card fujilist "MS-DOS FAT32" quiet || status=1
+        fi
     fi
 fi
 # FujiNet's lobby, live (A8_FUJINET_LIVE=1, and A8_FUJINET_CONFIG): first
-# host 3, apps.irata.online, in CONFIG: "(can't list this server yet)".
+# host 3, apps.irata.online, in CONFIG: its top folder, listed.
 # Then CONFIG's L (boot mode 2) fetches /ATARI/_lobby.xex from
 # tnfs.fujinet.online and boots it; the name PARROTTE goes in its app key;
 # it lists the games from lobby.fujinet.online; RETURN on the first game,
@@ -545,7 +623,9 @@ fi
 # TNFS server (allowed: tnfs.fujinet.online and apps.irata.online), and the
 # Atari boots it, up to the game's own screen. Reads only (TNFS reads,
 # HTTP GETs). The model doesn't let the game reach its server, so it can't
-# join a room. Pictures: hosts, server, games, tables, game.
+# join a room. The game is the lobby's first, or A8_LOBBY_ROW (1 to 3) rows
+# down: a game whose program is on another server isn't fetched (the test
+# says so). Pictures: hosts, server, games, tables, game.
 if wanted atari8-fujinet-lobby; then
     if [ -z "${A8_FUJINET_LIVE:-}" ] || [ -z "${A8_FUJINET_CONFIG:-}" ] || [ ! -f "$A8_FUJINET_CONFIG" ]; then
         echo "atari8-fujinet-lobby"; echo "  (skipped: it needs A8_FUJINET_LIVE=1, for the internet, and A8_FUJINET_CONFIG)"
@@ -553,20 +633,24 @@ if wanted atari8-fujinet-lobby; then
         mkdir -p "$out/fn-tnfs" "$out/fuji"
         printf 'FujiNet\r\n' > "$out/fuji/entry"
         rm -f "$out/fn-model.log"
-        fn_allow="--allow tnfs.fujinet.online --allow lobby.fujinet.online --allow apps.irata.online"
+        fn_opts="--allow tnfs.fujinet.online --allow lobby.fujinet.online --allow apps.irata.online"
         fuji_net_start
-        fn_allow=
+        fn_opts=
         if [ -z "$fn_model" ]; then
             echo "atari8-fujinet-lobby"; echo "  FAIL: test/wifi/build.sh didn't build the adapter's model"; status=1
         else
             card "MS-DOS FAT32:MBRSPUD:fujilobby" "$A8_FUJINET_CONFIG=/FujiNet/Atari 800/autorun.atr" \
                 "$out/fuji/entry=/ATARI8/(FujiNet).fuji"
-            # keys (USB HID): 51 down, 28 RETURN, 29 ESC, 0F L, 1C Y; the name in capitals (mods=02, shift)
+            # keys (USB HID): 51 down, 28 RETURN, 29 ESC, 0F L, 1C Y, 2E = (the lobby's down); the name
+            # in capitals (mods=02, shift)
             k() { printf '%s:keydown=%s %s:keyup=%s ' "$1" "$2" $(($1 + 60)) "$2"; }
             sc="4000:snap=hosts $(k 4500 51)$(k 5000 51)$(k 5500 28)8000:snap=server $(k 9000 29)"
             sc="${sc}$(k 10000 0F)$(k 11000 1C)$(k 11500 28)16900:mods=02 "
             t=17000; for c in 13 04 15 15 12 17 17 08; do sc="${sc}$(k $t $c)"; t=$((t + 200)); done
-            sc="${sc}18700:mods=0 $(k 18800 28)25000:snap=games $(k 26000 28)31000:snap=tables $(k 32000 28)"
+            sc="${sc}18700:mods=0 $(k 18800 28)25000:snap=games "
+            # (the lobby takes keys a few seconds after its list is up: = from 27000, a second apart)
+            i=0; while [ "$i" -lt "${A8_LOBBY_ROW:-0}" ] && [ "$i" -lt 3 ]; do sc="${sc}$(k $((27000 + 1000 * i)) 2E)"; i=$((i + 1)); done
+            sc="${sc}$(k $((26000 + 1500 * (i > 0) + 1000 * i)) 28)$((31500 + 1000 * i)):snap=tables $(k $((32500 + 1000 * i)) 28)"
             sc="${sc}60000:snap=game"
             sc=$(printf '%s\n' $sc | sort -n | tr '\n' ' ')
             # shellcheck disable=SC2086
@@ -579,9 +663,17 @@ if wanted atari8-fujinet-lobby; then
             log_check "$log" 'tnfs apps.irata.online:16384 /$' 'tnfs tnfs.fujinet.online:16384 /ATARI/_lobby.xex' \
                 'open mode 12, translation 0: https://lobby.fujinet.online/games\?bin=1&platform=atari' \
                 '!fuji N[1-8]: open mode [0-9]+, translation [0-9]+: [A-Za-z]+://[^lL]' || status=1
-            game=$(sed -n 's/^ *[0-9.]* tnfs \([^ ]*\) \(.*\)$/\1\2/p' "$log" | grep -v '_lobby.xex$' | grep -v ':16384/$' | tail -1)
-            if [ -n "$game" ] && [ "$(grep -c 'get: OK' "$log")" -ge 2 ]; then echo "  the lobby started the game: $game"
-            else echo "  FAIL: the lobby didn't fetch a game"; status=1; fi
+            game=$(sed -n 's/^ *[0-9.]* tnfs \([^ ]*:[0-9]*\) \(\/.*\)$/\1\2/p' "$log" | grep -v '_lobby.xex$' | grep -v ':16384/$' | tail -1)
+            case ${game%%:*} in
+            '') echo "  FAIL: the lobby didn't ask for a game's program"; status=1 ;;
+            tnfs.fujinet.online | apps.irata.online)
+                # (fetched, then kept on the card: the mount ended)
+                kept="/FujiNet/Atari 800/${game%%:*}/${game#*/}"
+                if [ "$(grep -c 'get: OK' "$log")" -ge 2 ] && [ "$(card_file fujilobby "$kept" | wc -c)" -gt 0 ]; then
+                    echo "  the lobby started the game: $game"
+                else echo "  FAIL: the lobby didn't fetch $game, or it isn't kept in $kept"; status=1; fi ;;
+            *) echo "  the lobby asked for $game, on a server the test doesn't allow: not fetched (A8_LOBBY_ROW=N picks the game N rows down)" ;;
+            esac
             name=$(card_file fujilobby /FujiNet/Settings/00010100.key)
             if [ "$name" = PARROTTE ]; then echo "  the lobby's name on the card: $name"
             else echo "  FAIL: the lobby's name on the card: \"$name\""; status=1; fi
