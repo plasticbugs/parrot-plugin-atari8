@@ -14,6 +14,10 @@
  * - A8_SPARE_RAM: the ROM images and the RAM hidden under ROM, which are
  *   only copied in and out of the 6502's 64 KB, POKEY's 16 KB table of
  *   random bits and ANTIC's artifacting tables (never on) live in the PSRAM.
+ * - A8_ROM_POOL: AltirraOS, Altirra BASIC and the 5200's OS come in the
+ *   plugin's image as the first 36 KB of MEMORY_mem (src/a8roms.c), which
+ *   the plugin copies to the PSRAM before the Atari starts, so they take
+ *   no RAM of their own.
  * - A8_LINE_HOOK: ANTIC hands each line over as soon as it has drawn it
  *   (src/a8video.c), so the 92 KB frame buffer isn't needed.
  * The platform layer (PLATFORM_*) is src/a8plat.c.
@@ -33,6 +37,7 @@
 #define A8_POT_INPUT 1              /* 5200 analog sticks: Atari_POT() in a8plat.c (input.c patch) */
 #define A8_MAPPED_CARTS 1           /* cartridge images stay where the plugin loaded them (cartridge.c patch) */
 #define A8_LINE_HOOK 1              /* each line to the platform as it's drawn, no frame buffer (antic.c patch) */
+#define A8_ROM_POOL 1               /* the built-in ROMs start in MEMORY_mem, src/a8roms.c (sysrom.c, memory.c) */
 #define A8_SPARE_RAM 1              /* ROM images, RAM hidden under ROM, POKEY's poly17, artifacting tables in the PSRAM (memory.c, pokey.c, antic.c) */
 
 /* --- C library ---------------------------------------------------------- */

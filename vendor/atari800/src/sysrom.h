@@ -80,6 +80,9 @@ typedef struct SYSROM_t {
 
 /* Table of all supported ROM images with their sizes and CRCs, indexed by ROM IDs. */
 extern SYSROM_t SYSROM_roms[SYSROM_SIZE];
+#if EMUOS_ALTIRRA && defined(A8_ROM_POOL)
+void SYSROM_A8_BuiltIn(UBYTE const *os800, UBYTE const *osxl, UBYTE const *os5200, UBYTE const *basic);
+#endif
 
 /* OS version preference chosen by user. Indexed by value of Atari800_machine_type.
    Set these to SYSROM_AUTO to let the emulator choose the OS revision automatically. */

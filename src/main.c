@@ -89,8 +89,10 @@ static fs_t *fs;
 static bool mounted;
 static uint8_t sector[512];
 // The PSRAM: the game from 0, then the ROMs; from 6 MB, the machine's own
-// spare memory (a8_spare)
+// spare memory (a8_spare); after it, the built-in ROMs (a8roms.c)
 #define SPARE_AT (6u << 20)
+#define ROMS_AT  (SPARE_AT + 0x60000u)
+_Static_assert(A8_SPARE_SIZE <= ROMS_AT - SPARE_AT, "a8_spare ends before the built-in ROMs");
 static uint32_t psram_used;
 
 // the file open on fs (fs_open), into the PSRAM; NULL if it won't fit or a read fails
@@ -230,6 +232,7 @@ int main(void) {
     if (!ok) say("No PSRAM on this cart");
     a8_files_clear();
     a8_spare = CVPSRAM_CACHED + SPARE_AT;
+    if (ok) a8_roms_place(CVPSRAM_CACHED + ROMS_AT);
     if (ok) ok = game_load();
     cvf_task(time_us_32());     // (after each step that takes a while: the card's start, the ROMs, the Atari's)
     if (ok) bios_load();

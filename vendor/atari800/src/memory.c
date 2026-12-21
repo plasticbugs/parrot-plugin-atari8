@@ -31,7 +31,11 @@
 #include "antic.h"
 #include "cpu.h"
 #include "cartridge.h"
+#ifndef A8_ROM_POOL
 #include "roms/altirra_5200_os.h"
+#else
+#include "sysrom.h"
+#endif
 #include "esc.h"
 #include "gtia.h"
 #include "log.h"
@@ -44,7 +48,9 @@
 #include "statesav.h"
 #endif
 
+#ifndef A8_ROM_POOL
 UBYTE MEMORY_mem[65536 + 2];
+#endif /* else the platform's, holding the built-in ROMs until the start */
 
 int MEMORY_ram_size = 64;
 
@@ -1101,6 +1107,9 @@ void MEMORY_CartA0bfEnable(void)
 
 void MEMORY_GetCharset(UBYTE *cs)
 {
+#ifdef A8_ROM_POOL
+	UBYTE const *ROM_altirra_5200_os = SYSROM_roms[SYSROM_ALTIRRA_5200].data;
+#endif
 	/* copy font, but change screencode order to ATASCII order */
 	memcpy(cs, ROM_altirra_5200_os + 0x200, 0x100); /* control chars */
 	memcpy(cs + 0x100, ROM_altirra_5200_os, 0x200); /* !"#$..., uppercase letters */

@@ -47,6 +47,11 @@ extern uint8_t *a8_spare;
 #define A8_ARTIF_AT   (A8_POLY17_AT + 0x4100)   // ANTIC's artifacting tables (6 KB)
 #define A8_SPARE_SIZE (A8_ARTIF_AT + 0x1800)
 
+// The built-in ROMs (src/a8roms.c): copied to `to` (A8_ROMS_SIZE bytes, in
+// the PSRAM) before the first a8_start(), once. Returns where they are.
+#define A8_ROMS_SIZE 0x9000
+const uint8_t *a8_roms_place(uint8_t *to);
+
 // Start the machine: an 800XL with 64 KB (or an 800 with 48 KB, or a
 // 5200), NTSC, with game ("/GAME", a8files.c) if there is one. basic: Altirra
 // BASIC (or ATARIBAS.ROM) in, as with no OPTION held at power-on. False if

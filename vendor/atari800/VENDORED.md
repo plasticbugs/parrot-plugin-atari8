@@ -35,6 +35,9 @@ autoconf).
 | `memory.c`, `memory.h` | with `A8_SPARE_RAM`, the OS, BASIC and XEGS ROM images, the RAM under them, the self-test's and the XE's extra RAM are in memory the plugin gives (`MEMORY_A8_Place()`, in the PSRAM) instead of arrays and `malloc` |
 | `cpu.c` | Pico2Atari8's `section` attributes through `A8_SECTION()`, which leaves them out on a Mac (Mach-O section names need a segment; the Mac builds are the console models and the simulator) |
 | `atari.c` | `memset(MEMORY_os, 0, 16384)`: `MEMORY_os` can be a pointer now |
+| `roms/` | AltirraOS (800, XL), Altirra BASIC and the 5200 OS are byte lists, `*.inc`, with each file's notice, instead of `*.c` and `*.h` arrays: `src/a8roms.c` puts them at the start of `MEMORY_mem` (`A8_ROM_POOL`). The bytes are the same (CRC-32: XL 5890ae8e, 800 01554788, BASIC 3a961990, 5200 fdb1fe1f) |
+| `sysrom.c`, `sysrom.h` | with `A8_ROM_POOL`, the built-in ROMs' data is set by `SYSROM_A8_BuiltIn()` (the platform's copies, in the PSRAM) |
+| `memory.c` | with `A8_ROM_POOL`, `MEMORY_mem` is the platform's (`src/a8roms.c`) and `MEMORY_GetCharset` reads the 5200 OS through `SYSROM_roms` |
 | `pokey.c`, `pokey.h` | with `A8_SPARE_RAM`, the 17-bit noise table (16 KB) is in memory the plugin gives (`POKEY_poly17_lookup`) |
 
 Not built: `pokeysnd.c`, `mzpokeysnd.c` (sound), `colours*.c` (the palette is

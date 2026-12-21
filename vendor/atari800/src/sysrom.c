@@ -40,7 +40,7 @@
 #include "memory.h"
 #include "util.h"
 
-#if EMUOS_ALTIRRA
+#if EMUOS_ALTIRRA && !defined(A8_ROM_POOL)
 # include "roms/altirra_5200_os.h"
 # include "roms/altirraos_800.h"
 # include "roms/altirraos_xl.h"
@@ -107,13 +107,31 @@ SYSROM_t SYSROM_roms[SYSROM_SIZE] = {
 	{ os5200_custom_filename, 0x0800, CRC_NULL, NULL, TRUE }, /* SYSROM_5200_CUSTOM */
 	{ basic_custom_filename, 0x2000, CRC_NULL, NULL, TRUE }, /* SYSROM_BASIC_CUSTOM */
 	{ xegame_custom_filename, 0x2000, CRC_NULL, NULL, TRUE }, /* SYSROM_XEGAME_CUSTOM */
-#if EMUOS_ALTIRRA
+#if EMUOS_ALTIRRA && defined(A8_ROM_POOL)
+	/* Parrot Cart (A8_ROM_POOL): set by SYSROM_A8_BuiltIn() */
+	{ NULL, 0x2800, CRC_NULL, NULL, FALSE }, /* SYSROM_ALTIRRA_800 */
+	{ NULL, 0x4000, CRC_NULL, NULL, FALSE }, /* SYSROM_ALTIRRA_XL */
+	{ NULL, 0x0800, CRC_NULL, NULL, FALSE }, /* SYSROM_ALTIRRA_5200 */
+	{ NULL, 0x2000, CRC_NULL, NULL, FALSE }, /* SYSROM_ALTIRRA_BASIC */
+#elif EMUOS_ALTIRRA
 	{ NULL, 0x2800, CRC_NULL, ROM_altirraos_800, FALSE }, /* SYSROM_ALTIRRA_800 */
 	{ NULL, 0x4000, CRC_NULL, ROM_altirraos_xl, FALSE }, /* SYSROM_ALTIRRA_XL */
 	{ NULL, 0x0800, CRC_NULL, ROM_altirra_5200_os, FALSE }, /* SYSROM_ALTIRRA_5200 */
 	{ NULL, 0x2000, CRC_NULL, ROM_altirra_basic, FALSE }, /* SYSROM_ALTIRRA_BASIC */
 #endif /* EMUOS_ALTIRRA */
 };
+
+#if EMUOS_ALTIRRA && defined(A8_ROM_POOL)
+/* Parrot Cart (A8_ROM_POOL): the built-in images, where the platform keeps
+   them (the cart's PSRAM). Before Atari800_Initialise(). */
+void SYSROM_A8_BuiltIn(UBYTE const *os800, UBYTE const *osxl, UBYTE const *os5200, UBYTE const *basic)
+{
+	SYSROM_roms[SYSROM_ALTIRRA_800].data = os800;
+	SYSROM_roms[SYSROM_ALTIRRA_XL].data = osxl;
+	SYSROM_roms[SYSROM_ALTIRRA_5200].data = os5200;
+	SYSROM_roms[SYSROM_ALTIRRA_BASIC].data = basic;
+}
+#endif
 
 /* Used in reading the config file to match option names. */
 static char const * const cfg_strings[SYSROM_LOADABLE_SIZE] = {

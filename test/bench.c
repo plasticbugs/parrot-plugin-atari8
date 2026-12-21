@@ -93,6 +93,7 @@ int main(void) {
     a8_files_clear();
     if (size) a8_files_add("/GAME", CVPSRAM_CACHED, size);
     a8_spare = CVPSRAM_CACHED + (6u << 20);
+    a8_roms_place(CVPSRAM_CACHED + (6u << 20) + 0x60000);     // (main.c's ROMS_AT)
     if (!a8_start(A8_MACHINE_XL, size != 0, size == 0)) for (;;) bench_mark();
     a8v_init();
     a8snd_init();

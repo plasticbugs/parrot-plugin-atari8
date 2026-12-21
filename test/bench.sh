@@ -26,7 +26,7 @@ for f in $core/*.c $core/roms/*.c; do
     esac
 done
 # shellcheck disable=SC2086
-tools/armcount/build.sh "$tmp/bench.elf" test/bench.c src/a8stubs.c src/a8files.c src/a8sound.c src/a8core.c $cold \
+tools/armcount/build.sh "$tmp/bench.elf" test/bench.c src/a8stubs.c src/a8files.c src/a8sound.c src/a8core.c src/a8roms.c $cold \
     --hot $hot src/a8plat.c src/a8video.c lib/nescv/nescv.c -- -w -DHAVE_CONFIG_H -DNESCV_FAST_KEYS -DNESCV_MEMO_BITS=10 -DBENCH_MHZ=$mhz -I$core -Isrc
 python3 -c "import struct,os,sys; open(sys.argv[2],'wb').write(struct.pack('<I', os.path.getsize(sys.argv[1]))); open(sys.argv[3],'wb').write(struct.pack('<I', int(sys.argv[4])))" \
     "$game" "$tmp/size" "$tmp/lists" "$lists"
