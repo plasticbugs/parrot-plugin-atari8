@@ -90,7 +90,8 @@ In CONFIG:
 - The other hosts are TNFS servers. Pick one to see its folders and disks. With Parrot Wi-Fi 0.2.1 a server's folder shows "(update Parrot Wi-Fi to list)" and the disks from it you have used before. Online Updater 0.2.3 puts 0.2.2 on the adapter. A program that names a disk on a server, such as FujiNet's lobby, can mount it either way.
 - With no network, a server's folder shows "(server out of reach)" and the disks from it you have used before.
 - L starts FujiNet's game lobby, fetched from tnfs.fujinet.online. Pick a game there and its program is fetched and started.
-- A disk from a server is kept on the card, in `/FujiNet/Atari 800/` under the server's name. It's checked against the server each time and fetched again when it has changed. With no network, the kept copy is used.
+- A disk from a server has as long as the Atari program waits for it, and 30 seconds at most. The lobby waits 16 seconds. If the server is slow, stops answering or the adapter is unplugged, the program gets an error in that time, as from a real FujiNet. The lobby then starts again.
+- A disk from a server is kept on the card, in `/FujiNet/Atari 800/` under the server's name. It's checked against the server each time and fetched again when it has changed. With no network, the kept copy is used. If saving a copy stops part of the way, the copy is deleted and fetched again next time.
 - Disks are read only, so what a program writes to one isn't saved.
 - C shows the adapter's network, address, gateway, DNS server and MAC address.
 - The hosts and drives are saved in `/FujiNet/Settings/fnconfig.ini`. App keys are files in `/FujiNet/Settings/` too, the same ones the cart's other FujiNet games use.
@@ -149,6 +150,7 @@ ninja -C build
 
 - `test/run.sh atari8 atari8-open atari8-usb atari8-5200` tries it on a model of the console (docs/testing.md)
 - `test/run.sh atari8-fujinet atari8-fujinet-serial atari8-fujinet-host atari8-fujinet-plain atari8-fujinet-old` tries the FujiNet with the Wi-Fi adapter's model (test/wifi), and `A8_FUJINET_CONFIG=autorun.atr test/run.sh atari8-fujinet-config` with FujiNet's CONFIG
+- `test/run.sh atari8-fujinet-mount` starts a game from a lobby-like program on a poor network, as FujiNet's lobby does. It also has the server stop part of the way, the adapter unplugged, a line too slow for the disk, and the card stopping part of the way through a copy. Each must end with an error before the program stops waiting. It checks that the lobby boots again after a failed mount, and that a game that's an .xex boots. `A8_FUJINET_LOOP=50` adds 50 more starts on worse networks.
 - `A8_FUJINET_LIVE=1 A8_FUJINET_CONFIG=autorun.atr test/run.sh atari8-fujinet-lobby` goes on the internet: FujiNet's lobby from its server, and a game started from it, up to the game's title. It only reads (TNFS reads and HTTP GETs), and the game can't reach its own server. `atari8-fujinet-list` lists tnfs.fujinet.online's ATARI folder in CONFIG, TNFS reads only
 - `-DA8_NET=OFF` builds it without the Wi-Fi adapter
 - `test/bench.sh GAME.xex 900 150` times it on a model of the cart's processor at 150 MHz (tools/armcount)

@@ -110,6 +110,7 @@ class Asm:
 
 
 AUDF1, AUDC1, AUDCTL, SKCTL, COLOR4, SIOV, RTCLOK = 0xD200, 0xD201, 0xD208, 0xD20F, 0x02C8, 0xE459, 0x14
+COLDSV = 0xE477
 
 
 def tone_and_colour(a, audf, colour):
@@ -141,13 +142,17 @@ def boot_disk():
     return header + sector + bytes(size - 128)
 
 
-def program(steps, data):
+def program(steps, data, boot=False, fail_boot=False):
     """steps: (name, DCB, check, wanted DSTATS[, again]), each run in turn
     through SIOV. A DCB is (device, command, DSTATS, buffer, length, aux1,
     aux2); check (buffer, bytes) compares the first bytes of a buffer after
     the step. again: a step whose check fails is run again a frame later, up
     to 240 times (the network's answer may not be in yet).
-    data: (label, bytes) for the buffers."""
+    data: (label, bytes) for the buffers.
+    boot: all right, then half a second later a cold start (JMP $E477), as
+    FujiNet's lobby restarts the Atari to boot what it mounted in D1.
+    fail_boot: the same after a failed step's tone, as the lobby restarts
+    the Atari whether its mount worked or not."""
     a = Asm(0x3000)
     tone_and_colour(a, 0, 0x34)
     a.op('LDA', 0, '#'); a.op('STA', AUDC1)
@@ -163,9 +168,10 @@ def program(steps, data):
         a.op('LDA', name, 'x'); a.op('STA', 0x0300, 'x'); a.op('INX'); a.op('CPX', 12, '#')
         a.op('BNE', f'copy_{n}')
         a.op('JSR', SIOV)
-        a.op('CPY', want, '#')
-        a.op('BEQ', f'ok_{n}')
-        a.op('JMP', 'fail')
+        if want is not None:            # (None: whatever it answers, as FujiNet's lobby has it)
+            a.op('CPY', want, '#')
+            a.op('BEQ', f'ok_{n}')
+            a.op('JMP', 'fail')
         a.label(f'ok_{n}')
         if check:
             buf, want_bytes = check
@@ -183,6 +189,16 @@ def program(steps, data):
             a.label(f'cmp_ok_{n}')
             a.op('INX'); a.op('CPX', len(want_bytes), '#'); a.op('BNE', f'cmp_{n}')
     tone_and_colour(a, 36, 0xC6)            # all right
+    if boot:
+        a.label('cold')
+        a.op('LDA', 30, '#'); a.op('STA', 'tries')
+        a.label('wait_boot')
+        a.op('LDA', RTCLOK, 'z')
+        a.label('frame_boot')
+        a.op('CMP', RTCLOK, 'z'); a.op('BEQ', 'frame_boot')
+        a.op('LDA', 'tries'); a.op('SEC'); a.data([0xE9, 1]); a.op('STA', 'tries')     # SBC #1
+        a.op('BNE', 'wait_boot')
+        a.op('JMP', COLDSV)
     a.label('spin_ok')
     a.op('JMP', 'spin_ok')
     a.label('fail')                         # a tone of 100 + 8 * the step
@@ -193,6 +209,8 @@ def program(steps, data):
     a.op('STA', AUDF1)
     a.op('LDA', 0xAA, '#'); a.op('STA', AUDC1)
     a.op('LDA', 0x34, '#'); a.op('STA', COLOR4)
+    if boot and fail_boot:
+        a.op('JMP', 'cold')
     a.label('spin_fail')
     a.op('JMP', 'spin_fail')
     for step in steps:
@@ -279,6 +297,61 @@ def host_program(host, entries):
     return program(steps, data)
 
 
+def mount_program(host, path, sector, lobby=False):
+    """FujiNet's lobby starting a game (its mount(), fujinet-lobby's
+    clients/src/main.c): the host slots read, the last one set to the
+    game's server, that host mounted, the device slots read and D1's set
+    to the game's disk, its full path set, the disk mounted, the game's app
+    key written (creator 1, app 1, key 16: FujiBlast's), then a cold start.
+    Before the cold start, the disk's first sector read through D1 must
+    start with sector's bytes. DTIM 15 in each DCB, as the lobby has it.
+    A step that fails plays its tone (the mount's: 100 + 8 * 7).
+    lobby: as the lobby itself, D1's status asked first (a running program
+    asking must not change what boots), no sector read, and a cold start
+    after a failed step too, as the lobby does."""
+    slot = 7
+    entry = bytes([slot, 0]) + path.encode()[:35].ljust(36, b'\0')
+    steps = [
+        ('d1_status', (0x31, ord('S'), 0x40, 'scratch', 4, 0, 0), None, None),   # (whatever it answers)
+        ('get_hosts', (0x70, 0xF4, 0x40, 'scratch', 256, 0, 0), None, 1),
+        ('put_hosts', (0x70, 0xF3, 0x80, 'hosts', 256, 0, 0), None, 1),
+        ('mount_host', (0x70, 0xF9, 0x00, 'scratch', 0, slot, 0), None, 1),
+        ('get_slots', (0x70, 0xF2, 0x40, 'scratch', 304, 0, 0), None, 1),
+        ('put_slots', (0x70, 0xF1, 0x80, 'slots', 304, 0, 0), None, 1),
+        ('set_path', (0x70, 0xE2, 0x80, 'path', 256, 0, slot << 4), None, 1),
+        ('mount', (0x70, 0xF8, 0x00, 'scratch', 0, 0, 1), None, 1),
+        ('ak_open', (0x70, 0xDC, 0x80, 'ak_w', 6, 0, 0), None, 1),
+        ('ak_write', (0x70, 0xDE, 0x80, 'keydata', 64, 9, 0), None, 1),
+        ('read_sec', (0x31, ord('R'), 0x40, 'sec', 128, 1, 0), ('sec', sector), 1),
+    ]
+    steps = steps[:-1] if lobby else steps[1:]
+    data = [('hosts', b'SD'.ljust(32, b'\0') + bytes(32 * (slot - 1)) + host.encode().ljust(32, b'\0')),
+            ('slots', entry + bytes(38 * 7)), ('path', path.encode().ljust(256, b'\0')),
+            ('ak_w', [0x01, 0x00, 0x01, 0x10, 0x01, 0x00]),       # creator 1, app 1, key 16, write
+            ('keydata', b'FUJIBLAST'.ljust(64, b'\0')), ('sec', bytes(128)), ('scratch', bytes(304))]
+    return program(steps, data, boot=True, fail_boot=lobby)
+
+
+def game_xex():
+    """a game that's an .xex: the boot disk's tone (AUDF 54), and nothing
+    else"""
+    a = Asm(0x2800)
+    tone_and_colour(a, 54, 0xC6)
+    a.label('spin')
+    a.op('JMP', 'spin')
+    code = a.done()
+    org, end = a.org, a.org + len(code) - 1
+    return (bytes([0xFF, 0xFF, org & 0xFF, org >> 8, end & 0xFF, end >> 8]) + code +
+            bytes([0xE0, 0x02, 0xE1, 0x02, org & 0xFF, org >> 8]))
+
+
+def boot_lobby_program():
+    """CONFIG's L: boot mode 2 (SET_BOOT_MODE, the lobby into D1), then a
+    cold start"""
+    steps = [('boot_mode', (0x70, 0xD6, 0x00, 'scratch', 0, 2, 0), None, 1)]
+    return program(steps, [('scratch', bytes(4))], boot=True)
+
+
 if __name__ == '__main__':
     out = sys.argv[1]
     os.makedirs(out, exist_ok=True)
@@ -289,6 +362,18 @@ if __name__ == '__main__':
                           ('hostold', [b'(update Parrot Wi-Fi to list)\0', b'FNTEST.ATR\0']),
                           ('hostoff', [b'(server out of reach)\0', b'FNTEST.ATR\0'])):
         open(os.path.join(out, name + '.xex'), 'wb').write(host_program(host, entries))
+    # the lobby's start, with the game's disk: fntest.atr, or the disk named
+    # in A8_MOUNT_DISK (its first sector is what D1 must read)
+    disk = os.environ.get('A8_MOUNT_DISK')
+    sector = open(disk, 'rb').read()[16:32] if disk else boot_disk()[16:32]
+    open(os.path.join(out, 'mount.xex'), 'wb').write(mount_program(host, 'fujiblast/atari/fujiblst.atr', sector))
+    open(os.path.join(out, 'lobby.xex'), 'wb').write(mount_program(host, 'fujiblast/atari/fujiblst.atr', sector, True))
+    open(os.path.join(out, 'bootlobby.xex'), 'wb').write(boot_lobby_program())
+    # (and one whose game isn't on the server: its mount fails; and one whose
+    # game is an .xex, game.xex)
+    open(os.path.join(out, 'lobbymiss.xex'), 'wb').write(mount_program(host, 'fujiblast/atari/missing.atr', sector, True))
+    open(os.path.join(out, 'lobbyxex.xex'), 'wb').write(mount_program(host, 'fujiblast/atari/game.xex', sector, True))
+    open(os.path.join(out, 'game.xex'), 'wb').write(game_xex())
     # fnconfig.ini for fujitest.xex: the zone, and the time server (NTP_PORT in
     # the environment: test/run.sh's, on 127.0.0.1); always 4096 bytes, as the
     # plugin keeps it

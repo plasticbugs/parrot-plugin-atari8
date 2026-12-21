@@ -31,6 +31,8 @@ int A8_FujiSIOV(int device, int command);
 int A8_FujiAccept(int device, int command, int aux1, int aux2, int *dir, int *len);
 void A8_FujiStart(UBYTE const *data, int len);
 int A8_FujiResult(UBYTE *data, int max, int *len);
+/* A8_FujiBoot: D1's status or first sector is asked for (a boot) */
+void A8_FujiBoot(void);
 int SIO_A8_Hold(void);
 #endif
 extern char SIO_filename[SIO_MAX_DRIVES][FILENAME_MAX];

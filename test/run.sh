@@ -573,6 +573,176 @@ if wanted atari8-fujinet-old; then
     fuji_host atari8-fujinet-old fujiold hostold && { log_check "$out/fn-model.log" '!tnfs dir' || status=1; }
     fn_opts=
 fi
+# FujiNet's lobby starting a game, on this computer's network. fujitest.py's
+# mount.xex does what the lobby's mount() does: host and device slots, the
+# disk's path, MOUNT_IMAGE, the game's app key, each with the lobby's DTIM
+# of 15. Then it reads D1's first sector, plays its tone (AUDF 36, psg 82
+# 08) and starts the Atari again (cold), which boots the disk: the disk's
+# tone (AUDF 54, psg 81 0C). A failed step plays 100 + 8 * its number; the
+# mount's is AUDF 156 (psg 86 22). The disk is fujitest.py's, 92,176 bytes
+# (FujiBlast's size), at /fujiblast/atari/fujiblst.atr on the TNFS server.
+# Every way the mount can stall must end in an answer before the Atari's
+# own timeout (DTIM): the trace (A8_FUJILOG) must never say the Atari's own
+# timeout came.
+#   the loop: a few runs on a poor network (loss, latency, a slow line, and
+#     a pass with no time to spare, A8_NOSPARE=1, as when the picture or the
+#     network takes each pass's whole frame), each of which must start the
+#     game. A8_FUJINET_LOOP=N runs N more, both SIO paths, slower networks
+#     too: each must start the game or fail its mount with an error. (On
+#     the serial path the OS tries a failed command twice, so its error can
+#     take two time limits: each run has 75 s.)
+#   stall: the server stops answering part-way through the disk
+#     (test/udpstall.py): the mount fails, with an error.
+#   unplug: the adapter pulled out during the fetch: an error at once.
+#   slow: 3 KB/s, too slow for the disk in DTIM: an error before the Atari's
+#     own timeout, the fetch cancelled.
+#   save: the server's disk changed (a new time), and the card stops part
+#     of the way through its copy (A8_SAVE_STALL=1, the Mac only): an error
+#     in time, and the copy deleted, never left part old and part new.
+#   again: CONFIG's boot mode 2, the lobby kept on the card (the model can't
+#     reach tnfs.fujinet.online), whose game isn't on the server: each failed
+#     mount and cold start boots the lobby again, as on a real FujiNet.
+#   xex: the same, with a game that's an .xex (as most of the lobby's are),
+#     and the lobby asking D1's status first: the game's mounted once, and
+#     after the cold start the game boots (its tone, AUDF 54), not the lobby.
+fuji_mount_ok() {       # fuji_mount_ok DIR: the run in DIR started the game
+    grep -q 'F8 00 01: C' "$1/fuji.txt" && grep -Eq 'psg 82 08 91' "$1/log.txt" && grep -Eq 'psg 81 0C 91' "$1/log.txt"
+}
+fuji_mount_err() {      # fuji_mount_err DIR: its mount failed, with an error
+    grep -q 'F8 00 01: E' "$1/fuji.txt" && grep -Eq 'psg 86 22 91' "$1/log.txt"
+}
+fuji_mount_one() {      # fuji_mount_one NAME CARD PROGRAM END [SCRIPT]: the plugin built below, again
+    o=$out/$1
+    rm -rf "$o"; mkdir -p "$o"
+    cp "$out/card-$2.cdr" "$o/card.cdr"
+    PC_OUT=$o PC_CARD=$o/card.cdr PC_OPEN=/ATARI8/$3 PC_END=$4 PC_SCRIPT="${5:-}" A8_FUJILOG=1 \
+        "$out/atari8-fujinet-mount/run" >"$o/out.txt" 2>"$o/fuji.txt" || { echo "  FAIL: $1: $(tail -1 "$o/out.txt")"; return 1; }
+    if grep -q "the Atari's own timeout" "$o/fuji.txt"; then
+        echo "  FAIL: $1: the Atari's own timeout came: $(grep "own timeout" "$o/fuji.txt" | head -1)"; return 1
+    fi
+}
+fn_model_again() {      # the adapter's model again, with fn_opts (the servers stay)
+    kill "$fn_model_pid" 2>/dev/null || true
+    wait "$fn_model_pid" 2>/dev/null || true
+    rm -f fn.sock
+    # shellcheck disable=SC2086
+    "$fn_model" --socket fn.sock --join-ms 30 --creds fn-creds --log fn-model.log ${fn_opts:-} >/dev/null 2>&1 &
+    fn_model_pid=$!
+    i=0; while [ ! -S fn.sock ] && [ $i -lt 100 ]; do i=$((i + 1)); sleep 0.05; done
+}
+if wanted atari8-fujinet-mount; then
+    rm -rf "$out/fn-tnfs"; mkdir -p "$out/fn-tnfs/fujiblast/atari"
+    python3 -I "$kit/test/fujitest.py" "$out/fuji"
+    cp "$out/fuji/fntest.atr" "$out/fn-tnfs/fujiblast/atari/fujiblst.atr"
+    cp "$out/fuji/game.xex" "$out/fn-tnfs/fujiblast/atari/game.xex"
+    rm -f "$out/fn-model.log"
+    fn_opts="--loss-pct 1 --latency-ms 10"
+    fuji_net_start
+    if [ -z "$fn_model" ]; then
+        echo "atari8-fujinet-mount"; echo "  FAIL: test/wifi/build.sh didn't build the adapter's model"; status=1
+    else
+        # the stall's relay in front of the server: nothing after the 40th read
+        rm -f "$out/fn-stall-port"
+        python3 -I "$kit/test/udpstall.py" "$fn_tnfs" "$out/fn-stall-port" 40 0 >"$out/fn-stall.log" 2>&1 &
+        stall_pid=$!
+        i=0; while [ ! -s "$out/fn-stall-port" ] && [ $i -lt 100 ]; do i=$((i + 1)); sleep 0.05; done
+        python3 -I "$kit/test/fujitest.py" "$out/fuji-stall" 0 "127.0.0.1:$(cat "$out/fn-stall-port")"
+        python3 -I "$kit/test/fujitest.py" "$out/fuji" 0 "127.0.0.1:$fn_tnfs"
+        card "MS-DOS FAT32:MBRSPUD:fujimount" "$out/fuji/mount.xex=/ATARI8/MOUNT.XEX" \
+            "$out/fuji-stall/mount.xex=/ATARI8/STALL.XEX" "$out/fuji/bootlobby.xex=/ATARI8/BOOTLOBY.XEX" \
+            "$out/fuji/lobbymiss.xex=/FujiNet/Atari 800/tnfs.fujinet.online/ATARI/_lobby.xex"
+        card "MS-DOS FAT32:MBRSPUD:fujimountx" "$out/fuji/bootlobby.xex=/ATARI8/BOOTLOBY.XEX" \
+            "$out/fuji/lobbyxex.xex=/FujiNet/Atari 800/tnfs.fujinet.online/ATARI/_lobby.xex"
+        cp "$out/card-fujimount.cdr" "$out/card-fujimountrun.cdr"
+        # the first of the loop: loss and latency, built, and in MAME
+        # shellcheck disable=SC2086
+        PC_CARD=$out/card-fujimountrun.cdr PC_OPEN=/ATARI8/MOUNT.XEX PC_END=20000 PC_SCRIPT="19000:snap=game" \
+            run atari8-fujinet-mount "$kit/src" $a8opts 'note "MOUNT.XEX XL 60/s' 'psg 82 08 91' 'psg 81 0C 91' \
+            '!psg 86 22 91' '!crashed|Won.t|Can.t' 'back to the menu'
+        kept="/FujiNet/Atari 800/127.0.0.1_$fn_tnfs/fujiblast/atari/fujiblst.atr"
+        if card_file fujimountrun "$kept" | cmp -s - "$out/fuji/fntest.atr"; then
+            echo "  the game's disk is kept on the card"
+        else echo "  FAIL: $kept isn't the server's disk"; status=1; fi
+        fsck_card fujimountrun "MS-DOS FAT32" quiet || status=1
+        # the rest of the loop
+        n=0
+        for spec in "--latency-ms 30 --rate 60000|" "--loss-pct 1 --latency-ms 20|nospare" "--loss-pct 2|nopatch"; do
+            n=$((n + 1)); fn_opts=${spec%|*}; how=${spec#*|}
+            fn_model_again
+            [ "$how" = nospare ] && export A8_NOSPARE=1
+            [ "$how" = nopatch ] && export A8_NOPATCH=1
+            if fuji_mount_one "atari8-fujinet-mount-$n" fujimount MOUNT.XEX 30000 && fuji_mount_ok "$out/atari8-fujinet-mount-$n"; then
+                echo "  again ($fn_opts${how:+, $how}): the game started"
+            else echo "  FAIL: again ($fn_opts${how:+, $how}): the game didn't start ($out/atari8-fujinet-mount-$n)"; status=1; fi
+            unset A8_NOSPARE A8_NOPATCH
+        done
+        # stall, unplug, slow
+        fn_opts=; fn_model_again
+        if fuji_mount_one atari8-fujinet-mount-stall fujimount STALL.XEX 30000 && fuji_mount_err "$out/atari8-fujinet-mount-stall"; then
+            echo "  stall: the server stopped part-way, and the mount failed with an error"
+        else echo "  FAIL: stall: no error for the mount ($out/atari8-fujinet-mount-stall)"; status=1; fi
+        kill "$stall_pid" 2>/dev/null || true
+        fn_opts="--latency-ms 20"; fn_model_again
+        if fuji_mount_one atari8-fujinet-mount-unplug fujimount MOUNT.XEX 8000 "3000:net=off" &&
+           fuji_mount_err "$out/atari8-fujinet-mount-unplug" &&
+           [ "$(sed -n 's/^ *\([0-9]*\) psg 86 22 91.*/\1/p' "$out/atari8-fujinet-mount-unplug/log.txt" | head -1)" -le 4000 ]; then
+            echo "  unplug: the adapter pulled out, and the mount failed with an error within a second"
+        else echo "  FAIL: unplug: no error for the mount within a second ($out/atari8-fujinet-mount-unplug)"; status=1; fi
+        fn_opts="--rate 3000"; fn_model_again
+        if fuji_mount_one atari8-fujinet-mount-slow fujimount MOUNT.XEX 40000 && fuji_mount_err "$out/atari8-fujinet-mount-slow" &&
+           grep -q 'F8: out of time' "$out/atari8-fujinet-mount-slow/fuji.txt"; then
+            echo "  slow: 3 KB/s, and the mount failed with an error before the Atari's own timeout"
+        else echo "  FAIL: slow: no error for the mount in time ($out/atari8-fujinet-mount-slow)"; status=1; fi
+        touch -t 202601020304 "$out/fn-tnfs/fujiblast/atari/fujiblst.atr"
+        fn_opts=; fn_model_again
+        export A8_SAVE_STALL=1          # (as a prefix to a function it would stay set after, in some shells)
+        fuji_mount_one atari8-fujinet-mount-save fujimountrun MOUNT.XEX 25000; saved=$?
+        unset A8_SAVE_STALL
+        if [ $saved = 0 ] && fuji_mount_err "$out/atari8-fujinet-mount-save" && grep -q 'F8: out of time' "$out/atari8-fujinet-mount-save/fuji.txt" &&
+           cp "$out/atari8-fujinet-mount-save/card.cdr" "$out/card-fujisave.cdr" &&
+           [ "$(card_file fujisave "$kept" | wc -c | tr -d ' ')" = 0 ] && fsck_card fujisave "MS-DOS FAT32" quiet; then
+            echo "  save: the card stopped part of the way, the mount failed with an error and the copy is gone"
+        else echo "  FAIL: save: no error in time, or the copy cut short is still there ($out/atari8-fujinet-mount-save)"; status=1; fi
+        fn_opts=; fn_model_again
+        if fuji_mount_one atari8-fujinet-mount-again fujimount BOOTLOBY.XEX 12000 &&
+           [ "$(grep -c 'F8 00 01: E' "$out/atari8-fujinet-mount-again/fuji.txt")" -ge 3 ]; then
+            echo "  again: the lobby booted again after each failed mount ($(grep -c 'F8 00 01: E' "$out/atari8-fujinet-mount-again/fuji.txt") in 12 s)"
+        else echo "  FAIL: again: the lobby didn't boot again after its failed mount ($out/atari8-fujinet-mount-again)"; status=1; fi
+        if fuji_mount_one atari8-fujinet-mount-xex fujimountx BOOTLOBY.XEX 15000 &&
+           [ "$(grep -c 'F8 00 01: C' "$out/atari8-fujinet-mount-xex/fuji.txt")" = 1 ] &&
+           grep -q 'psg 81 0C 91' "$out/atari8-fujinet-mount-xex/log.txt"; then
+            echo "  xex: the lobby's .xex game booted after its cold start"
+        else echo "  FAIL: xex: the lobby's .xex game didn't boot ($out/atari8-fujinet-mount-xex)"; status=1; fi
+        # the long loop (A8_FUJINET_LOOP=N)
+        if [ -n "${A8_FUJINET_LOOP:-}" ]; then
+            ok=0 err=0 bad=0 lk=0          # (lk: fn_model_again has an i of its own)
+            while [ $lk -lt "$A8_FUJINET_LOOP" ]; do
+                case $((lk % 10)) in
+                0) fn_opts="--loss-pct 5 --latency-ms 60" ;; 1) fn_opts="--loss-pct 10 --latency-ms 30" ;;
+                2) fn_opts="--latency-ms 80" ;; 3) fn_opts="--loss-pct 2 --rate 20000" ;;
+                4) fn_opts="--loss-pct 15" ;; 5) fn_opts="--latency-ms 40 --rate 10000" ;;
+                6) fn_opts="--loss-pct 7 --latency-ms 100" ;; 7) fn_opts="--rate 8000" ;;
+                8) fn_opts="--loss-pct 20 --latency-ms 10" ;; *) fn_opts="--loss-pct 3 --latency-ms 150" ;;
+                esac
+                fn_model_again
+                [ $((lk % 2)) = 1 ] && export A8_NOPATCH=1
+                [ $((lk % 3)) = 2 ] && export A8_NOSPARE=1
+                d=atari8-fujinet-mount-loop-$lk
+                if fuji_mount_one "$d" fujimount MOUNT.XEX 75000; then
+                    if fuji_mount_ok "$out/$d"; then ok=$((ok + 1))
+                    elif fuji_mount_err "$out/$d"; then err=$((err + 1))
+                    else bad=$((bad + 1)); echo "  FAIL: loop run $lk ($fn_opts): neither started nor an error ($out/$d)"; fi
+                else bad=$((bad + 1)); fi
+                unset A8_NOPATCH A8_NOSPARE
+                lk=$((lk + 1))
+            done
+            echo "  the long loop: $A8_FUJINET_LOOP runs, $ok started the game, $err failed the mount with an error, $bad neither"
+            [ $bad = 0 ] || status=1
+        fi
+        fn_opts=
+    fi
+    fuji_net_stop
+fi
 # FujiNet's CONFIG, live (A8_FUJINET_LIVE=1, and A8_FUJINET_CONFIG): host
 # slot 2 set to tnfs.fujinet.online (fnconfig.ini on the card), its top
 # folder listed, then its third folder (ATARI, as the server has them

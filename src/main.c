@@ -21,6 +21,7 @@
 // card's /FujiNet/Atari 800/autorun.atr, in D1.
 #include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 
@@ -215,6 +216,21 @@ static bool game_load(void) {
 static void fuji_yield(void) { cvf_task(time_us_32()); }
 static uint32_t fuji_end;
 static void fuji_poll(void) { a8fuji_poll(fuji_end); }
+// The FujiNet's work on a command the Atari waits for (the card, the
+// network), for up to us. It gets what time a pass has to spare before the
+// next TV frame, and a turn of its own (FUJI_TURN_US) in each pass that had
+// none: a pass that takes its whole frame (a busy picture, a slow network
+// read) would leave it nothing, and the Atari would wait in vain.
+#define FUJI_TURN_US 2000
+static void fuji_run(uint32_t us) {
+    fuji_end = time_us_32() + us;
+    on_emu_stack(fuji_poll);
+}
+#if defined(PICO_ON_DEVICE) && PICO_ON_DEVICE
+#define spare true
+#else
+static bool spare = true;       // A8_NOSPARE=1 (the Mac's tests): no time to spare in any pass
+#endif
 
 // ---- the Atari --------------------------------------------------------------------
 static bool started;
@@ -288,7 +304,10 @@ int main(void) {
     cvusb_start();
     silence();
 
-    bool pending = false;
+#if !(defined(PICO_ON_DEVICE) && PICO_ON_DEVICE)
+    spare = !getenv("A8_NOSPARE");
+#endif
+    bool pending = false, fuji_turn = false;
     uint32_t seen = cvf_frames(), second_start = seen, frames = 0, pictures = 0;
     uint64_t index = 0;
     for (;;) {
@@ -304,14 +323,16 @@ int main(void) {
         if (pending) continue;
         const uint32_t tv = cvf_frames();
         if (tv == seen) {
-            if (ok && a8fuji_busy()) {              // the FujiNet's card and network work, until the next frame
-                fuji_end = time_us_32() + 3000;
-                on_emu_stack(fuji_poll);
+            if (ok && spare && a8fuji_busy()) {     // the FujiNet's card and network work, until the next frame
+                fuji_run(3000);
+                fuji_turn = true;
             }
             continue;
         }
         const uint32_t passed = tv - seen;              // TV frames since the last pass: 2 or more, it was slow
         seen = tv;
+        if (ok && !fuji_turn && a8fuji_busy()) fuji_run(FUJI_TURN_US);
+        fuji_turn = false;
 
         if (ok) {
             uint8_t joy[2], fire[2], key[2];

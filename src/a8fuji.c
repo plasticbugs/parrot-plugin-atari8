@@ -105,9 +105,10 @@ typedef struct {
     uint8_t local[];                // a8fnio_net.c's or a8fnio_local.c's (fnio_size())
 } fn_t;
 
-// A8_FUJILOG=1, on the Mac: each command and its answer, on stderr
+// A8_FUJILOG=1, on the Mac: each command and its answer, on stderr, after
+// the console's time in ms
 #if !(defined(PICO_ON_DEVICE) && PICO_ON_DEVICE)
-#define TRACE(...) do { if (getenv("A8_FUJILOG")) fprintf(stderr, __VA_ARGS__); } while (0)
+#define TRACE(...) do { if (getenv("A8_FUJILOG")) { fprintf(stderr, "%6u ", (unsigned)(time_us_32() / 1000)); fprintf(stderr, __VA_ARGS__); } } while (0)
 #else
 #define TRACE(...) ((void)0)
 #endif
@@ -138,6 +139,7 @@ static const char *const DRIVE[DISKS] = {"/D1", "/D2", "/D3", "/D4", "/D5", "/D6
 
 static void drive_off(int d) {
     if (drv[d].kind == DK_ATR) SIO_Dismount(d + 1);
+    if (d == 0 && drv[0].kind == DK_XEX) BINLOAD_start_binloading = FALSE;   // (armed for this one: arm_xex)
     SIO_DisableDrive(d + 1);
     drv[d].data = NULL;
     drv[d].size = 0;
@@ -299,6 +301,9 @@ static bool put_begin(const char *path, const uint8_t *src, uint32_t size) {
 static int put_step(bool timed) {
     while (put.k < put.n) {
         if (timed && time_up()) return 0;
+#if !(defined(PICO_ON_DEVICE) && PICO_ON_DEVICE)
+        if (timed && put.k == 8 && getenv("A8_SAVE_STALL")) return 0;  // (the Mac's tests: the card stops part of the way)
+#endif
         const uint32_t at = put.k * 512, n = put.size - at < 512 ? put.size - at : 512;
         memcpy(F->sec, put.src + at, n);
         memset(F->sec + n, 0, 512 - n);
@@ -589,6 +594,7 @@ static struct {
     uint16_t len;
     uint8_t step;
     uint32_t k;                     // a slow command's place
+    int dead;                       // Atari800_nframes: answered by then, whatever happens (overdue)
 } rq;
 
 // The answer for READ_DEVICE_SLOTS: {hostSlot, mode, file[36]} for each
@@ -737,6 +743,17 @@ static void disk_begin(int d, int slot, const char *host, const char *path, bool
     dj.step = DJ_START;
 }
 
+// A copy whose saving stopped part of the way (the card's error, the
+// Atari's time up, RESET): deleted, as it would be part old and part new,
+// and the same size as the server's file. It's fetched again next time.
+static void drop_copy(void) {
+    const char *name;
+    if (split(dj.copy, &name)) {
+        const int n = name16(name, F->u16, FNIO_NAME);
+        if (n > 0) fs_delete(&F->fs, F->pb, F->u16, n);
+    }
+}
+
 // 0 still working; 'C' mounted; 'E' not
 static int disk_step(void) {
     switch (dj.step) {
@@ -780,28 +797,25 @@ static int disk_step(void) {
         dj.step = DJ_MOUNT;
         return 0;
     }
-    case DJ_DOWNLOAD:
-        for (;;) {
-            uint32_t got = 0;
-            const int r = fnio_get(dj.host, dj.path, dj.dst, dj.size, &got);
-            if (r == FNIO_BUSY) {
-                if (time_up()) return 0;
-                continue;
-            }
-            if (r != FNIO_OK || got != dj.size) return 'E';
-            break;
-        }
-        // kept on the card: written over if it's the same size, made again if not
+    case DJ_DOWNLOAD: {
+        uint32_t got = 0;
+        const int r = fnio_get(dj.host, dj.path, dj.dst, dj.size, &got);
+        if (r == FNIO_BUSY) return 0;       // (the body comes in by cvnet_poll(), in the loop)
+        if (r != FNIO_OK || got != dj.size) return 'E';
+        // kept on the card: written over if it's the same size, made again if
+        // not (deleted if the saving stops part of the way: drop_copy)
         if (!put_begin(dj.copy, dj.dst, dj.size)) {
             dj.step = DJ_MOUNT;             // (no room on the card: it's mounted all the same)
             return 0;
         }
         dj.step = DJ_SAVE;
         return 0;
+    }
     case DJ_SAVE: {
         const int r = put_step(true);
         if (r == 0) return 0;
-        if (r == 1 && dj.slot >= 0) {
+        if (r < 0) drop_copy();
+        else if (dj.slot >= 0) {
             F->msize[dj.slot] = dj.size;
             F->mtime[dj.slot] = dj.mtime;
             save_settings();
@@ -1218,12 +1232,52 @@ static void finish(int r) {
     }
 }
 
+// A slow command's time: up to half a second before the Atari's own
+// timeout (its DCB's DTIM, 64 frames each; 255 for 0), and 30 seconds at
+// most. Past it, the command ends with an error ('E', SIO's 144), what it
+// had going cancelled, as a FujiNet whose mount failed answers. The Atari
+// waits no longer than this, however slow the network, the server or the
+// card, and however busy the plugin.
+#define EARLY 30
+#define LONGEST (30 * 60)
+static void deadline_set(void) {
+    const int t = MEMORY_dGetByte(0x306);
+    int f = (t ? t : 255) * 64;
+    if (f > LONGEST) f = LONGEST;
+    rq.dead = Atari800_nframes + (f > 2 * EARLY ? f - EARLY : f / 2);
+}
+// What a slow command had going, stopped: its request to the adapter, and
+// a disk copy it was saving
+static void stop(void) {
+    if (rq.state != R_RUN) return;
+    fnio_cancel();
+    if (dj.step == DJ_SAVE) drop_copy();
+    dj.step = DJ_START;
+}
+static void overdue(void) {
+    if (rq.state != R_RUN || Atari800_nframes - rq.dead < 0) return;
+    TRACE("fuji %02X %02X: out of time\n", rq.dev, rq.cmd);
+    stop();
+    finish('E');
+}
+
+// The Atari asking D1 for its status or first sector. In a cold start's
+// boot (BOOT? $09 still 0, COLDST $244 not), an .xex in D1 boots, as
+// FujiNet's own loader has it: a game the lobby mounted, or after a failed
+// mount the lobby again (the boot disk, while boot_config). Never while a
+// program runs, as the loader then answers every drive's reads.
+void A8_FujiBoot(void) {
+    if (F && drv[0].kind == DK_XEX && (boot_config || !drv[0].config) && !BINLOAD_start_binloading &&
+        !MEMORY_dGetByte(0x09) && MEMORY_dGetByte(0x244))
+        arm_xex();
+}
+
 // ---- atari800's side (sio.h) -------------------------------------------------------
 int A8_FujiAccept(int dev, int cmd, int aux1, int aux2, int *dir, int *len) {
     const cmd_t *c = dev == 0x70   ? find(FUJI, sizeof FUJI / sizeof FUJI[0], cmd)
                      : dev == 0x45 ? find(CLOCK, sizeof CLOCK / sizeof CLOCK[0], cmd)
                                    : find(NET, sizeof NET / sizeof NET[0], cmd);
-    if (rq.state == R_RUN) fnio_cancel();
+    stop();
     rq.state = R_IDLE;
     if (!c || !F) {
         TRACE("fuji %02X %02X %02X %02X: NAK\n", dev, cmd, aux1, aux2);
@@ -1253,10 +1307,12 @@ void A8_FujiStart(UBYTE const *data, int len) {
     rq.state = R_RUN;
     rq.step = 0;
     rq.k = 0;
+    deadline_set();
     if (!rq.slow) finish(run());
 }
 
 int A8_FujiResult(UBYTE *data, int max, int *len) {
+    overdue();
     if (rq.state == R_RUN) return 0;
     *len = 0;
     if (rq.state != R_DONE) return 'E';
@@ -1299,9 +1355,11 @@ int A8_FujiSIOV(int dev, int cmd) {
         MEMORY_dPutByte(0x42, 1);           // CRITIC, as the OS's SIO has it
         A8_FujiStart(F->io, rq.len);
     }
+    overdue();
     if (rq.state == R_RUN) {
         if (Atari800_nframes - sv.until < 0) return -1;
-        fnio_cancel();                      // too long: a timeout, as the OS would have it
+        TRACE("fuji %02X %02X: the Atari's own timeout\n", dev, cmd);
+        stop();                             // too long: a timeout, as the OS would have it
         rq.state = R_IDLE;
         sv.busy = false;
         return 0;
@@ -1366,13 +1424,12 @@ bool a8fuji_busy(void) { return F && rq.state == R_RUN; }
 
 void a8fuji_reset(bool cold) {
     if (!F) return;
+    stop();
     if (cold) {
         fnio_reset();
         units_open = 0;
         kept_at = 0;
         F->alt_tz[0] = 0;
-    } else if (rq.state == R_RUN) {
-        fnio_cancel();
     }
     rq.state = R_IDLE;
     sv.busy = false;

@@ -1144,6 +1144,10 @@ void SIO_Handler(void)
 	}
 	/* A real atari just adds the bytes and 0xff. The result could wrap.*/
 	/* XL OS: E99D: LDA $0300 ADC $0301 ADC #$FF STA 023A */
+#ifdef A8_FUJINET
+	if (unit == 0x31 && ((cmd & 0x7f) == 0x53 || ((cmd & 0x7f) == 0x52 && sector == 1)))
+		A8_FujiBoot();
+#endif
 
 	/* The OS SIO routine copies decide ID do CDEVIC, command ID to CCOMND etc.
 	   This operation is not needed with the SIO patch enabled, but we perform
@@ -1445,6 +1449,10 @@ static UBYTE Command_Frame(void)
 #endif
 	sector = CommandFrame[2] | (((UWORD) CommandFrame[3]) << 8);
 	unit = CommandFrame[0] - '1';
+#ifdef A8_FUJINET
+	if (unit == 0 && ((CommandFrame[1] & 0x7f) == 0x53 || ((CommandFrame[1] & 0x7f) == 0x52 && sector == 1)))
+		A8_FujiBoot();
+#endif
 
 	if (unit < 0 || unit >= SIO_MAX_DRIVES) {
 		/* Unknown device */
