@@ -112,6 +112,11 @@ const char *fs_type_name(const fs_t *fs);
 
 // ---- writing ---------------------------------------------------------------------
 void fs_set_writer(fs_t *fs, fs_write_fn wr);
+// (fsro.c built with FSRO_WSCRATCH: the writer's scratch is FS_WSCRATCH
+// bytes, 4-aligned, the caller's, handed over before the first write;
+// until then the writer's functions, and fs_name16, answer FS_ENOWRITE)
+#define FS_WSCRATCH  (12 * 1024)
+void fs_set_scratch(void *p);
 // Names here are UTF-16 (n units, no 0), matched in any case (ASCII and
 // Latin-1); folders are paths, as for fs_find. fs_name16: the full name of
 // the file in dirpath whose first cluster is clus (a file from a listing):

@@ -33,7 +33,15 @@
 // for its status every few seconds when nothing else is going on).
 //
 // RAM: about 10 KB of buffers, and TinyUSB's host if the plugin has no other
-// USB host feature (sdk/README.md has the sizes).
+// USB host feature (sdk/README.md has the sizes). With CVNET_EXT_MEM the
+// buffers are in memory the plugin gives instead (cvnet_memory(), below).
+//
+// Protocol 2 (Parrot Wi-Fi 0.2.0 and later) adds what HELLO's features
+// say the adapter has (cvnet_adapter_features()): setup from a phone and
+// the bootloader (0.2.0), and from 0.2.1 FujiNet's network device and TNFS
+// servers: cvnet_fuji() and the rest below, and tnfs:// URLs for
+// cvnet_get(), cvnet_get_file() and cvnet_stat(). An older adapter still
+// works for everything else; what it lacks ends with CVNET_E_OLD.
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>
@@ -47,6 +55,9 @@ extern "C" {
 #endif
 #if CVNET_CARD
 #include "../sdplayer/fsro.h"
+#endif
+#ifndef CVNET_EXT_MEM
+#define CVNET_EXT_MEM 0                 // the buffers in memory the plugin gives: cvnet_memory()
 #endif
 
 // ---- results ----------------------------------------------------------------------
@@ -68,8 +79,17 @@ enum {
     CVNET_E_CANCELLED = -13,            // cvnet_cancel()
     CVNET_E_TOO_BIG = -14,              // cvnet_get(): more than max bytes
     CVNET_E_NO_RADIO = -15,             // the adapter is a Pico 2 with no Wi-Fi chip: it needs a Pico 2 W
-    CVNET_E_OLD = -16,                  // the adapter's firmware is too old for that (protocol 1)
+    CVNET_E_OLD = -16,                  // the adapter's firmware is too old for that (protocol 1, or without the feature)
 };
+
+#if CVNET_EXT_MEM
+// The buffers (the frames, the scan's list, the serial port's rings) in
+// CVNET_MEM_SIZE bytes the plugin gives, word-aligned, which stay its for
+// good: before cvusb_start() and the first cvnet_poll(). For a plugin short
+// of static RAM (the cart's ColecoVision player puts them in its pool).
+#define CVNET_MEM_SIZE 12288u
+void cvnet_memory(void *mem);
+#endif
 
 // ---- the adapter and its Wi-Fi --------------------------------------------------------
 // Call every pass of the loop.
@@ -142,9 +162,11 @@ int cvnet_join(const char *ssid, const char *password, bool save);
 int cvnet_forget(void);
 
 // Fetch an https:// (or http://) URL, up to 1000 characters; the adapter
-// follows redirects. The body goes to fn(ctx, data, n) a piece at a time,
-// in order, from cvnet_poll(); fn returns false to stop the fetch
-// (CVNET_E_STOPPED). A body over max bytes stops it with CVNET_E_TOO_BIG.
+// follows redirects. A tnfs://host[:port]/path URL is read from a TNFS
+// server the same way (CVNET_FEAT_TNFS; CVNET_E_OLD without it).
+// The body goes to fn(ctx, data, n) a piece at a time, in order, from
+// cvnet_poll(); fn returns false to stop the fetch (CVNET_E_STOPPED). A
+// body over max bytes stops it with CVNET_E_TOO_BIG.
 typedef bool (*cvnet_sink_t)(void *ctx, const uint8_t *data, uint32_t n);
 int cvnet_get(const char *url, cvnet_sink_t fn, void *ctx, uint32_t max);
 
@@ -163,13 +185,28 @@ int cvnet_get_file(const char *url, fs_t *fs, const char *dir, const char *name,
                    const uint8_t sha256[32]);
 #endif
 
+// A file's size and times on a TNFS server, to fetch it again only when it
+// has changed (CVNET_FEAT_TNFS). When it has ended with 0,
+// cvnet_stat_result() has them. With CVNET_E_ADAPTER, cvnet_job_t's why is
+// the adapter's result (CVNET_GET_TNFS: the server said no) and its http
+// the server's TNFS error (2: no such file).
+typedef struct {
+    uint8_t result;                     // CVNET_GET_*
+    uint8_t tnfs_error;                 // with CVNET_GET_TNFS: the server's error code
+    uint16_t mode;                      // the file's mode bits
+    uint32_t size;                      // bytes
+    uint32_t modified, created;         // Unix times
+} cvnet_stat_t;
+int cvnet_stat(const char *url);
+bool cvnet_stat_result(cvnet_stat_t *s);
+
 // Stop the request running (it ends with CVNET_E_CANCELLED; a file being
 // fetched is deleted).
 void cvnet_cancel(void);
 
 enum {                                  // cvnet_job_t.kind
     CVNET_JOB_NONE, CVNET_JOB_SCAN, CVNET_JOB_JOIN, CVNET_JOB_FORGET, CVNET_JOB_GET, CVNET_JOB_FILE,
-    CVNET_JOB_SETUP, CVNET_JOB_SETUP_STOP, CVNET_JOB_BOOTSEL,
+    CVNET_JOB_SETUP, CVNET_JOB_SETUP_STOP, CVNET_JOB_BOOTSEL, CVNET_JOB_STAT,
 };
 enum {                                  // cvnet_job_t.phase, for a fetch
     CVNET_PHASE_ASKING,                 // asked, nothing back yet
@@ -180,6 +217,7 @@ enum {                                  // cvnet_job_t.why for a fetch the adapt
     CVNET_GET_OK = 0, CVNET_GET_NO_WIFI = 1, CVNET_GET_BAD_URL = 2, CVNET_GET_DNS = 3, CVNET_GET_CONNECT = 4,
     CVNET_GET_TLS = 5, CVNET_GET_CERT = 6, CVNET_GET_HTTP = 7, CVNET_GET_REDIRECT = 8, CVNET_GET_TIMEOUT = 9,
     CVNET_GET_CUT = 10, CVNET_GET_HOST = 11, CVNET_GET_CANCELLED = 12, CVNET_GET_MEMORY = 13,
+    CVNET_GET_TNFS = 14,                // a TNFS server said no (cvnet_job_t's http: its error code)
 };
 
 #define CVNET_NO_LENGTH 0xFFFFFFFFu
@@ -214,6 +252,8 @@ int cvnet_adapter_protocol(void);
 #define CVNET_FEAT_SETUP    0x0001u     // cvnet_setup_start()
 #define CVNET_FEAT_BOOTSEL  0x0002u     // cvnet_bootsel()
 #define CVNET_FEAT_NO_RADIO 0x0004u     // no Wi-Fi chip answered: a Pico 2, not a Pico 2 W
+#define CVNET_FEAT_FUJI     0x0100u     // FujiNet's network device: cvnet_fuji(), cvnet_fuji_reset() (0.2.1)
+#define CVNET_FEAT_TNFS     0x0200u     // tnfs:// URLs: cvnet_get(), cvnet_get_file(), cvnet_stat() (0.2.1)
 // The adapter's features (CVNET_FEAT_*), 0 with none or a protocol 1 one.
 uint16_t cvnet_adapter_features(void);
 
@@ -262,6 +302,65 @@ bool cvnet_setup(cvnet_setup_t *s);
 // comes in its place. CVNET_E_OLD if the adapter can't (Parrot Wi-Fi
 // 0.1.0: its button, held while it is plugged in, does the same).
 int cvnet_bootsel(void);
+
+// ---- FujiNet's network device (CVNET_FEAT_FUJI) ------------------------------------
+// The adapter is FujiNet's N: device (PROTOCOL.md, "FujiNet"): a FujiNet
+// client's transactions with units $71-$78 go to it as the client made
+// them, and the adapter does the networking. FujiNet's own device ($70:
+// app keys and the rest) is the plugin's. One transaction at a time, beside
+// the requests above (it has its own tag): cvnet_fuji() sends it, and
+// cvnet_fuji_answer() says CVNET_BUSY until the answer is in. Most answers
+// take a USB round trip (1 to 3 ms); an OPEN, or an HTTP unit's first
+// STATUS or READ, waits for the network (10 s at most, the adapter's).
+// At the start (and when the client starts over), cvnet_fuji_reset().
+#define CVNET_FUJI_PARAMS  8
+#define CVNET_FUJI_PAYLOAD 320          // a transaction's payload, at most
+#define CVNET_FUJI_DATA    1022         // an answer's data, at most (a READ for more gets this much: ask again for the rest)
+
+typedef struct {
+    uint8_t unit;                       // $71 (N1) to $78 (N8)
+    uint8_t cmd;                        // FujiNet's command: 'O' OPEN, 'S' STATUS, 'R' READ, 'W' WRITE, 'C' CLOSE ...
+    uint8_t nparam;                     // 0 to CVNET_FUJI_PARAMS
+    uint8_t psize[CVNET_FUJI_PARAMS];   // each parameter's size: 1, 2 or 4 bytes
+    uint32_t pval[CVNET_FUJI_PARAMS];
+    const uint8_t *payload;             // the transaction's payload (a device spec, the bytes to WRITE)
+    uint16_t plen;                      // 0 to CVNET_FUJI_PAYLOAD
+} cvnet_fuji_t;
+
+typedef struct {
+    uint8_t answer;                     // $06 ACK or $15 NAK
+    uint8_t status;                     // ACK: 1 (STATUS: the unit's status code); NAK: why (146 not in the adapter ...)
+    uint16_t len;                       // the data's bytes, in cvnet_fuji()'s buffer
+} cvnet_fuji_answer_t;
+
+// Send a transaction. The answer's data goes into data, max bytes at most
+// (the rest is dropped), which must stay until the answer is in. CVNET_BUSY:
+// it went. CVNET_E_NO_ADAPTER; CVNET_E_OLD (an adapter without
+// CVNET_FEAT_FUJI); CVNET_E_BUSY: one is out (cvnet_fuji_cancel() first), or the port
+// has no room this moment (try again); CVNET_E_ARG: a unit, a parameter's
+// size or a payload that can't be.
+int cvnet_fuji(const cvnet_fuji_t *t, uint8_t *data, uint16_t max);
+
+// CVNET_BUSY while the answer is coming. Then 0 with *a (may be NULL), or
+// how it failed: CVNET_E_LOST (the adapter went), CVNET_E_TIMEOUT (no answer
+// in 30 s), CVNET_E_ADAPTER (it said the request was bad), CVNET_E_CANCELLED,
+// until the next cvnet_fuji(); 0 with none yet.
+int cvnet_fuji_answer(cvnet_fuji_answer_t *a);
+
+// Forget the transaction that is out: its answer, if it comes, is dropped.
+void cvnet_fuji_cancel(void);
+
+// FUJI RESET: every unit closed, and the connections kept alive, as when a
+// FujiNet starts. With events, the adapter then says when data comes to a
+// unit and when a unit's connection drops (cvnet_fuji_events()), until the
+// next reset. A transaction out is forgotten. CVNET_OK: it went (its answer
+// isn't waited for). CVNET_E_NO_ADAPTER, CVNET_E_OLD, CVNET_E_BUSY
+// (no room this moment: try again).
+int cvnet_fuji_reset(bool events);
+
+// The units the adapter has sent an event for since the last call ($71:
+// bit 0 ... $78: bit 7), after cvnet_fuji_reset(true).
+uint8_t cvnet_fuji_events(void);
 
 #ifdef __cplusplus
 }

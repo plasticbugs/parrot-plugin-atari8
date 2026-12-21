@@ -1,7 +1,9 @@
 // cvnet.c -- see cvnet.h. The cart's side of Parrot Wi-Fi's protocol
 // (PROTOCOL.md in the parrot-wifi repository): frames over the adapter's
 // serial port (cvnet_pvt.h), one request at a time, a fetch's body to the
-// plugin or into a file on the card, with its SHA-256.
+// plugin or into a file on the card, with its SHA-256; from protocol 2,
+// setup from a phone, BOOTSEL, FujiNet's network device (FUJI, FUJI RESET
+// and its events) and TNFS, as HELLO's features say.
 //
 // Portable C: the cart builds it with the port in cvusb_net.c and the
 // RP2350's SHA-256 block (CVNET_HW_SHA, pico_sha256); the kit's models
@@ -28,9 +30,10 @@
 
 enum { T_HELLO = 1, T_STATUS, T_SCAN, T_JOIN, T_FORGET, T_GET, T_ACK, T_CANCEL };
 enum { R_HELLO = 0x81, R_STATUS, R_SCAN, R_JOIN, R_FORGET, R_HEAD, R_DATA, R_END, R_EVENT = 0xC2, R_ERROR = 0xFF };
-// protocol 2 (PROTOCOL.md "Protocol 2", "Setup", "BOOTSEL")
-enum { T_SETUP = 0x09, T_SETUP_STOP = 0x0A, T_BOOTSEL = 0x0B };
-enum { R_SETUP = 0x89, R_SETUP_STOP = 0x8A, R_BOOTSEL = 0x8B, R_SETUP_EVENT = 0xC3 };
+// protocol 2 (PROTOCOL.md "Protocol 2", "Setup", "BOOTSEL", "FujiNet")
+enum { T_SETUP = 0x09, T_SETUP_STOP = 0x0A, T_BOOTSEL = 0x0B, T_FUJI = 0x10, T_FUJI_RESET, T_TNFS_GET, T_TNFS_STAT };
+enum { R_SETUP = 0x89, R_SETUP_STOP = 0x8A, R_BOOTSEL = 0x8B, R_FUJI = 0x90, R_FUJI_RESET, R_TNFS_STAT = 0x93,
+       R_SETUP_EVENT = 0xC3, R_FUJI_EVENT = 0xC8 };
 #define PROTOCOL    2                   // the newest cvnet.c speaks
 #define E_PAYLOAD   2                   // ERROR's bad payload
 
@@ -44,6 +47,8 @@ enum { R_SETUP = 0x89, R_SETUP_STOP = 0x8A, R_BOOTSEL = 0x8B, R_SETUP_EVENT = 0x
 #define FORGET_MAX    5000000u
 #define SETUP_MAX     10000000u
 #define GET_IDLE_MAX  45000000u         // a fetch with nothing coming (the adapter's own limit is 30 s)
+#define STAT_MAX      30000000u         // a TNFS STAT (the adapter's: 6 tries, up to 3 s apart)
+#define FUJI_MAX      30000000u         // a FujiNet transaction (the adapter's longest wait is 10 s)
 
 // ---- SHA-256 ------------------------------------------------------------------------------
 #if CVNET_HW_SHA
@@ -156,7 +161,7 @@ static void sha_end(uint8_t out[32]) {
 #endif
 
 // ---- the state ----------------------------------------------------------------------------
-static struct {
+typedef struct {
     uint32_t port;                      // cvnet_port_id() as last seen
     uint8_t adapter;                    // A_*
     uint8_t hello_tries, hello_tag, status_tag, next_tag;
@@ -164,9 +169,18 @@ static struct {
     char version[17];
     uint8_t protocol;                   // the adapter's: 1 or 2
     bool hello_v1;                      // it said bad payload to HELLO [2]: an empty HELLO now
-    uint16_t features;
+    uint16_t features;                  // CVNET_FEAT_*, protocol 2's
     cvnet_setup_t setup;
     cvnet_wifi_t wifi;
+    // FujiNet: the transaction out (its own tag, beside the request's)
+    uint8_t fuji_tag;                   // 0: none out
+    int fuji_result;                    // CVNET_BUSY while out
+    uint32_t fuji_since;
+    cvnet_fuji_answer_t fuji_ans;
+    uint8_t *fuji_data;
+    uint16_t fuji_max;
+    uint8_t fuji_events;
+    cvnet_stat_t stat;
     // the frame coming in: in_have bytes of it, from its SOF
     uint16_t in_have;
     uint8_t in[5 + PAYLOAD_MAX + 2];
@@ -195,7 +209,21 @@ static struct {
     uint32_t fill, sec, nsec;           // the sector being filled; next to write; sectors read back
     uint8_t buf[512];
 #endif
-} n;
+} cvnet_state_t;
+
+#if CVNET_EXT_MEM
+_Static_assert(((sizeof(cvnet_state_t) + 7u) & ~7u) + CVNET_PORT_MEM <= CVNET_MEM_SIZE, "cvnet_memory(): CVNET_MEM_SIZE");
+static cvnet_state_t *cvnet_m;          // (cvnet_memory(); nothing runs before it)
+#define n (*cvnet_m)
+
+void cvnet_memory(void *mem) {
+    memset(mem, 0, CVNET_MEM_SIZE);
+    cvnet_m = (cvnet_state_t *)mem;
+    cvnet_port_memory((uint8_t *)mem + ((sizeof(cvnet_state_t) + 7u) & ~7u));
+}
+#else
+static cvnet_state_t n;
+#endif
 
 enum { A_NONE, A_HELLO, A_READY, A_NOT_ONE };
 
@@ -383,6 +411,24 @@ static void check_file(void) {
 }
 #endif
 
+// FujiNet: the transaction's end
+static void fuji_end(int result) {
+    n.fuji_tag = 0;
+    n.fuji_result = result;
+    n.fuji_data = NULL;
+}
+
+static void got_fuji(const uint8_t *p, uint16_t len) {
+    if (len < 2) { fuji_end(CVNET_E_ADAPTER); return; }
+    uint16_t k = (uint16_t)(len - 2);
+    if (k > n.fuji_max) k = n.fuji_max;
+    if (k) memcpy(n.fuji_data, p + 2, k);
+    n.fuji_ans.answer = p[0];
+    n.fuji_ans.status = p[1];
+    n.fuji_ans.len = k;
+    fuji_end(CVNET_OK);
+}
+
 // SETUP's reply and the SETUP event
 static void setup_reply(const uint8_t *p, int left) {
     if (left < 4) return;
@@ -411,6 +457,10 @@ static void got_frame(uint8_t type, uint8_t tag, const uint8_t *p, uint16_t len)
     n.asked_at = 0;
     if (type == R_EVENT) { status_block(p, len); return; }
     if (type == R_SETUP_EVENT) { setup_event(p, len); return; }
+    if (type == R_FUJI_EVENT) {                 // unit, bytes waiting, connected (tag 0)
+        if (len >= 1 && p[0] >= 0x71 && p[0] <= 0x78) n.fuji_events |= (uint8_t)(1u << (p[0] - 0x71));
+        return;
+    }
     if (type == R_HELLO && tag == n.hello_tag && n.adapter == A_HELLO) {
         if (len < 6 || p[0] != 'P' || p[1] != 'W' || p[2] < 1 || p[2] > PROTOCOL) return;
         const int used = get_str(p + 5, len - 5, n.version, 16);
@@ -430,6 +480,11 @@ static void got_frame(uint8_t type, uint8_t tag, const uint8_t *p, uint16_t len)
             n.hello_v1 = true;
             n.hello_at = now() - HELLO_EVERY;
         }
+        return;
+    }
+    if (n.fuji_tag && tag == n.fuji_tag) {
+        if (type == R_FUJI) got_fuji(p, len);
+        else if (type == R_ERROR) fuji_end(len >= 1 && p[0] == 3 ? CVNET_E_BUSY : CVNET_E_ADAPTER);
         return;
     }
     if (type == R_STATUS && tag == n.status_tag) {
@@ -480,6 +535,17 @@ static void got_frame(uint8_t type, uint8_t tag, const uint8_t *p, uint16_t len)
         { got_data(p, len); return; }
     case R_END:
         { got_end(p, len); return; }
+    case R_TNFS_STAT:                           // result, TNFS error, mode, size, modified, created
+        if (n.job.kind != CVNET_JOB_STAT || len < 16) { finish(CVNET_E_ADAPTER); return; }
+        n.stat.result = p[0];
+        n.stat.tnfs_error = p[1];
+        n.stat.mode = get16(p + 2);
+        n.stat.size = get32(p + 4);
+        n.stat.modified = get32(p + 8);
+        n.stat.created = get32(p + 12);
+        n.job.why = p[0];
+        n.job.http = p[1];
+        { finish(p[0] == CVNET_GET_OK ? CVNET_OK : CVNET_E_ADAPTER); return; }
     case R_SETUP:
         if (n.job.kind != CVNET_JOB_SETUP || len < 1) { finish(CVNET_E_ADAPTER); return; }
         if (p[0] == 0) {
@@ -546,11 +612,13 @@ static void read_port(bool waiting) {
 // ---- the adapter --------------------------------------------------------------------------
 static void lost(void) {
     if (n.tag || n.result == CVNET_BUSY) finish(CVNET_E_LOST);
+    if (n.fuji_tag) fuji_end(CVNET_E_LOST);
     n.adapter = A_NONE;
     n.in_have = 0;
     n.version[0] = 0;
     n.protocol = 0;
     n.features = 0;
+    n.fuji_events = 0;
     n.hello_v1 = false;
     memset(&n.setup, 0, sizeof n.setup);
     memset(&n.wifi, 0, sizeof n.wifi);
@@ -609,6 +677,7 @@ void cvnet_poll(void) {
         if (fetching) stop_fetch(CVNET_E_TIMEOUT);
         else finish(CVNET_E_TIMEOUT);
     }
+    if (n.fuji_tag && t2 - n.fuji_since > FUJI_MAX) fuji_end(CVNET_E_TIMEOUT);
     // its status, now and then
     if (!n.tag && !n.status_tag && t2 - n.status_at >= STATUS_EVERY) {
         n.status_tag = new_tag();
@@ -620,7 +689,7 @@ void cvnet_poll(void) {
     }
     if (n.status_tag && t2 - n.status_at > SILENT_MAX) n.status_tag = 0;
     // asked, and nothing at all for long: it is gone (or hung): ask who it is again
-    if (n.asked_at && !n.tag && t2 - n.asked_at > SILENT_MAX && t2 - n.heard_at > SILENT_MAX) {
+    if (n.asked_at && !n.tag && !n.fuji_tag && t2 - n.asked_at > SILENT_MAX && t2 - n.heard_at > SILENT_MAX) {
         lost();
         n.adapter = A_HELLO;
         n.hello_tries = 0;
@@ -692,16 +761,25 @@ int cvnet_join(const char *ssid, const char *password, bool save) {
 
 int cvnet_forget(void) { return start(CVNET_JOB_FORGET, T_FORGET, NULL, 0, FORGET_MAX); }
 
+// a tnfs:// URL (the scheme in any case)?
+static bool is_tnfs(const char *url) {
+    for (int i = 0; i < 4; i++)
+        if ((url[i] | 0x20) != "tnfs"[i]) return false;
+    return !strncmp(url + 4, "://", 3);
+}
+
 static int start_get(uint8_t kind, const char *url) {
     const size_t lu = url ? strlen(url) : 0;
     if (!lu || lu > URL_MAX) return CVNET_E_ARG;
+    const bool tnfs = is_tnfs(url);
+    if (tnfs && !(n.features & CVNET_FEAT_TNFS)) return CVNET_E_OLD;
     uint8_t p[6 + URL_MAX];
     put32(p, WINDOW);
     p[4] = (uint8_t)lu;
     p[5] = (uint8_t)(lu >> 8);
     memcpy(p + 6, url, lu);
     if (!sha_start()) return CVNET_E_CARD;
-    const int r = start(kind, T_GET, p, (uint16_t)(6 + lu), GET_IDLE_MAX);
+    const int r = start(kind, tnfs ? T_TNFS_GET : T_GET, p, (uint16_t)(6 + lu), GET_IDLE_MAX);
     if (r != CVNET_BUSY) sha_end(NULL);
     return r;
 }
@@ -751,6 +829,26 @@ int cvnet_get_file(const char *url, fs_t *fs, const char *dir, const char *name,
     return r;
 }
 #endif
+
+int cvnet_stat(const char *url) {
+    if (!cvnet_adapter()) return CVNET_E_NO_ADAPTER;
+    if (n.tag) return CVNET_E_BUSY;
+    const size_t lu = url ? strlen(url) : 0;
+    if (!lu || lu > URL_MAX || !is_tnfs(url)) return CVNET_E_ARG;
+    if (!(n.features & CVNET_FEAT_TNFS)) return CVNET_E_OLD;
+    uint8_t p[2 + URL_MAX];
+    p[0] = (uint8_t)lu;
+    p[1] = (uint8_t)(lu >> 8);
+    memcpy(p + 2, url, lu);
+    memset(&n.stat, 0, sizeof n.stat);
+    return start(CVNET_JOB_STAT, T_TNFS_STAT, p, (uint16_t)(2 + lu), STAT_MAX);
+}
+
+bool cvnet_stat_result(cvnet_stat_t *s) {
+    if (n.tag || n.job.kind != CVNET_JOB_STAT || n.result != CVNET_OK) return false;
+    *s = n.stat;
+    return true;
+}
 
 // ---- protocol 2 -------------------------------------------------------------------------
 int cvnet_adapter_protocol(void) { return cvnet_adapter() ? n.protocol : 0; }
@@ -822,6 +920,7 @@ static const char *get_words(uint8_t why) {
     case CVNET_GET_HOST: return "The download stalled.";
     case CVNET_GET_CANCELLED: return "Stopped.";
     case CVNET_GET_MEMORY: return "The adapter ran out of memory.";
+    case CVNET_GET_TNFS: return "The file server said no.";
     default: return "The download failed.";
     }
 }
@@ -846,10 +945,76 @@ const char *cvnet_words(int result, const cvnet_job_t *j) {
     case CVNET_E_NO_RADIO: return "This Pico has no Wi-Fi. You need a Pico 2 W.";
     case CVNET_E_OLD: return "The Wi-Fi adapter needs an update for that.";
     case CVNET_E_ADAPTER:
-        if (j && (j->kind == CVNET_JOB_GET || j->kind == CVNET_JOB_FILE)) return get_words(j->why);
+        if (j && (j->kind == CVNET_JOB_GET || j->kind == CVNET_JOB_FILE || j->kind == CVNET_JOB_STAT)) return get_words(j->why);
         if (j && j->kind == CVNET_JOB_JOIN) return why_words(j->why);
         if (j && j->kind == CVNET_JOB_SETUP) return "The adapter's setup network didn't start.";
         return "The Wi-Fi adapter said no.";
     default: return "It didn't work.";
     }
+}
+
+// ---- FujiNet -------------------------------------------------------------------------------
+static int fuji_can(void) {
+    if (!cvnet_adapter()) return CVNET_E_NO_ADAPTER;
+    if (!(n.features & CVNET_FEAT_FUJI)) return CVNET_E_OLD;
+    return CVNET_OK;
+}
+
+int cvnet_fuji(const cvnet_fuji_t *t, uint8_t *data, uint16_t max) {
+    const int c = fuji_can();
+    if (c != CVNET_OK) return c;
+    if (n.fuji_tag) return CVNET_E_BUSY;
+    if (t->unit < 0x71 || t->unit > 0x78 || t->nparam > CVNET_FUJI_PARAMS || t->plen > CVNET_FUJI_PAYLOAD ||
+        (t->plen && !t->payload) || (max && !data))
+        return CVNET_E_ARG;
+    // unit, command, parameter count, each parameter's size and value, the payload
+    uint8_t p[3 + CVNET_FUJI_PARAMS * 5 + CVNET_FUJI_PAYLOAD], f[7 + sizeof p];
+    uint16_t at = 0;
+    p[at++] = t->unit;
+    p[at++] = t->cmd;
+    p[at++] = t->nparam;
+    for (int i = 0; i < t->nparam; i++) {
+        const uint8_t sz = t->psize[i];
+        if (sz != 1 && sz != 2 && sz != 4) return CVNET_E_ARG;
+        p[at++] = sz;
+        for (int k = 0; k < sz; k++) p[at++] = (uint8_t)(t->pval[i] >> (8 * k));
+    }
+    if (t->plen) memcpy(p + at, t->payload, t->plen);
+    at = (uint16_t)(at + t->plen);
+    const uint8_t tag = new_tag();
+    if (!cvnet_port_write(f, frame(f, T_FUJI, tag, p, at))) return CVNET_E_BUSY;
+    n.fuji_tag = tag;
+    n.fuji_result = CVNET_BUSY;
+    n.fuji_since = now();
+    n.fuji_data = data;
+    n.fuji_max = data ? max : 0;
+    memset(&n.fuji_ans, 0, sizeof n.fuji_ans);
+    if (!n.asked_at) n.asked_at = n.fuji_since;
+    return CVNET_BUSY;
+}
+
+int cvnet_fuji_answer(cvnet_fuji_answer_t *a) {
+    if (n.fuji_tag) return CVNET_BUSY;
+    if (a) *a = n.fuji_ans;
+    return n.fuji_result;
+}
+
+void cvnet_fuji_cancel(void) {
+    if (n.fuji_tag) fuji_end(CVNET_E_CANCELLED);
+}
+
+int cvnet_fuji_reset(bool events) {
+    const int c = fuji_can();
+    if (c != CVNET_OK) return c;
+    const uint8_t flags = events ? 1 : 0;
+    if (!send_now(T_FUJI_RESET, new_tag(), &flags, 1)) return CVNET_E_BUSY;
+    cvnet_fuji_cancel();
+    n.fuji_events = 0;
+    return CVNET_OK;
+}
+
+uint8_t cvnet_fuji_events(void) {
+    const uint8_t e = n.fuji_events;
+    n.fuji_events = 0;
+    return e;
 }

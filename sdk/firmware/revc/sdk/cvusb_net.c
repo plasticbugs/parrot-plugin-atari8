@@ -25,7 +25,16 @@
 #define RX_RING 4096                    // (powers of 2: the counters below wrap cleanly)
 #define TX_RING 2048                    // > the largest frame cvnet.c sends (a GET: 1,013 bytes)
 
+#if CVNET_EXT_MEM
+_Static_assert(RX_RING + TX_RING <= CVNET_PORT_MEM, "cvnet_port_memory(): CVNET_PORT_MEM");
+static uint8_t *rx, *tx;                // (cvnet_memory(): before cvusb_start())
+void cvnet_port_memory(void *mem) {
+    rx = (uint8_t *)mem;
+    tx = rx + RX_RING;
+}
+#else
 static uint8_t rx[RX_RING], tx[TX_RING];
+#endif
 static uint32_t rx_head, rx_tail, tx_head, tx_tail;   // head: the next byte in; tail: the next out
 static volatile uint8_t cdc = 0xFF;     // TinyUSB's CDC index of the adapter, 0xFF: none
 static volatile uint32_t port_id;       // 0 while none; else changes at each mount
@@ -34,6 +43,9 @@ static uint32_t mounts;
 // TinyUSB's callbacks (the timer's interrupt). The first CDC device is the
 // adapter until it goes; cvnet.c then asks it who it is (HELLO).
 void tuh_cdc_mount_cb(uint8_t idx) {
+#if CVNET_EXT_MEM
+    if (!rx) return;                    // (no memory given: no adapter)
+#endif
     if (cdc != 0xFF) return;
     rx_head = rx_tail = tx_head = tx_tail = 0;
     cdc = idx;

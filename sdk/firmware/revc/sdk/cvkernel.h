@@ -51,6 +51,16 @@ void cvk_home(bool on);
 // the menu's bottom line when the plugin goes back (at most 32 characters; NULL: none)
 void cvk_note(const char *note);
 
+// Back to the menu with a game for it to start (firmware 1.26, cvlaunch.h's
+// cvl_return_start()): path from the card's root ("/FujiNet/ColecoVision/
+// fujiblst.col"), started with the cart's ColecoVision player; note the
+// menu's bottom line if it can't (NULL: none). The console goes back as when
+// the fire buttons and * are held (cvhome.h); keep calling cvk_task(), which
+// doesn't return once the console is parked. False, and nothing done, with
+// a menu older than 1.26 (cvl_menu_starts()) or a path that can't be one.
+// If the console is switched off on the way, the return is a plain one.
+bool cvk_menu_start(const char *path, const char *note);
+
 // fn runs once on the way back to the menu, after RESET, the controllers'
 // way back, the console going off, or a console that never parks: core 1
 // has stopped, the data outputs are off, and the console waits parked in

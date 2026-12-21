@@ -265,13 +265,15 @@ static void __attribute__((noreturn)) to_menu_now(uint32_t why) {
     sio_hw->gpio_oe_clr = PD_MASK;
     void (*fn)(void) = on_exit;
     on_exit = NULL;                         // once, whatever it does
+    if (why != 2 && cvl_ok(CVL_BLOCK) && cvl_start_path(CVL_BLOCK))
+        cvl_return(CVL_BLOCK, NULL);        // a game to start only from a parked console, even if fn runs out of time
     if (fn && !leaving) {
         leaving = true;
         watchdog_enable(CVK_EXIT_MS, true); // its time: then a normal boot, into the menu
         fn();
     }
     cvl_t *b = CVL_BLOCK;
-    if (cvl_ok(b)) cvl_return(b, note[0] ? note : NULL);   // started by the menu: what to say
+    cvl_leave(b, note[0] ? note : NULL, why == 2);   // started by the menu: what to say (2, parked: a game to start kept)
     watchdog_reboot(0, 0, 1);
     for (;;) tight_loop_contents();
 }
@@ -300,14 +302,28 @@ static bool console_held(void) {
     return cvhome_console(!(j & 0x10), !(k & 0x10), k);
 }
 
+// back to the menu through the console's BIOS: the next NMI restarts it
+// (then RST 0 everywhere, home_task, if no NMI comes)
+static void home_go(uint32_t t) {
+    t_home = t | 1;
+    rom_ram[findex(CVHOME_NMI - 0x8000)] = perm_lut[0xC7];
+    ht_mark(HT_Y_BOOT, t, HM_RESET, 1);
+}
+
+bool cvk_menu_start(const char *path, const char *note) {
+    cvl_t *b = CVL_BLOCK;
+    if (!cvl_ok(b) || !cvl_menu_starts(b) || !cvl_return_start(b, path, note)) return false;
+    cvk_note(note);                       // (the bottom line if it ends up a plain return)
+    if (!t_home) home_go(timer_hw->timerawl);
+    return true;
+}
+
 static void home_task(uint32_t t) {
     if (!t_home) {
         if (home_off) return;
         const bool held = console_held() || (cvpad_held && cvpad_held(CVHOME_PAD));
         if (!cvhome_step(&home, t, held)) return;
-        t_home = t | 1;
-        rom_ram[findex(CVHOME_NMI - 0x8000)] = perm_lut[0xC7];  // the next NMI restarts the BIOS
-        ht_mark(HT_Y_BOOT, t, HM_RESET, 1);
+        home_go(t);
     } else if (!home_forced && t - t_home > CVHOME_FORCE_US) {
         home_forced = true;                 // no NMI: RST 0 wherever it runs; the header stays 55 AA
         for (uint32_t a = 2; a < sizeof rom_ram; a++) rom_ram[findex(a)] = perm_lut[0xC7];

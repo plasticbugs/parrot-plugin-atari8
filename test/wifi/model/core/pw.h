@@ -1,0 +1,106 @@
+/* Parrot Wi-Fi: the protocol engine's public API and the protocol's numbers.
+ * See PROTOCOL.md. Portable C99, no OS or Pico headers. */
+#ifndef PW_H
+#define PW_H
+
+#include <stdint.h>
+#include <stddef.h>
+
+#define PW_FW_VERSION    "0.2.1"
+#define PW_BOARD         "pico2_w"
+#define PW_PROTOCOL      2          /* the newest it speaks; an empty HELLO gets 1 */
+#define PW_MAX_PAYLOAD   1024
+#define PW_USER_AGENT    "ParrotWiFi/" PW_FW_VERSION
+
+/* requests (host -> adapter) */
+enum {
+    PW_T_HELLO = 0x01, PW_T_STATUS = 0x02, PW_T_SCAN = 0x03, PW_T_JOIN = 0x04,
+    PW_T_FORGET = 0x05, PW_T_GET = 0x06, PW_T_ACK = 0x07, PW_T_CANCEL = 0x08
+};
+/* what the adapter sends */
+enum {
+    PW_R_HELLO = 0x81, PW_R_STATUS = 0x82, PW_R_SCAN = 0x83, PW_R_JOIN = 0x84,
+    PW_R_FORGET = 0x85, PW_R_HEAD = 0x86, PW_R_DATA = 0x87, PW_R_END = 0x88,
+    PW_EV_STATUS = 0xC2, PW_R_ERROR = 0xFF
+};
+/* protocol 2, setup (PROTOCOL.md "Setup"): requests 0x09-0x0F and events
+ * 0xC3-0xC7 are setup's */
+enum { PW_T_SETUP = 0x09, PW_T_SETUP_STOP = 0x0A, PW_T_BOOTSEL = 0x0B };
+enum { PW_R_SETUP = 0x89, PW_R_SETUP_STOP = 0x8A, PW_R_BOOTSEL = 0x8B, PW_EV_SETUP = 0xC3 };
+/* HELLO's features (protocol 2): bits 0-7 setup's, 8 and up FujiNet's */
+#define PW_FEAT_SETUP     0x0001u   /* SETUP and SETUP_STOP */
+#define PW_FEAT_BOOTSEL   0x0002u   /* BOOTSEL: restart in the USB bootloader */
+#define PW_FEAT_NO_RADIO  0x0004u   /* no Wi-Fi chip answered: a Pico 2, not a Pico 2 W */
+/* bits 8 to 15 are FujiNet's */
+#define PW_FEAT_FUJI      0x0100u   /* FUJI and FUJI RESET */
+#define PW_FEAT_TNFS      0x0200u   /* TNFS GET and TNFS STAT */
+/* what this firmware has (NO_RADIO is added at run time) */
+#define PW_FEATURES       (PW_FEAT_SETUP | PW_FEAT_BOOTSEL | PW_FEAT_FUJI | PW_FEAT_TNFS)
+#define PW_BOOTSEL_MAGIC  "BOOTSEL!"    /* BOOTSEL's payload, all 8 bytes */
+/* SETUP's result */
+enum { PW_SU_OK = 0, PW_SU_NO_RADIO = 1, PW_SU_FAILED = 2 };
+/* setup's phases (the SETUP event) */
+enum {
+    PW_PH_OFF = 0, PW_PH_WAITING = 1, PW_PH_PHONE = 2, PW_PH_PAGE = 3,
+    PW_PH_JOINING = 4, PW_PH_ONLINE = 5, PW_PH_FAILED = 6
+};
+
+/* ERROR codes */
+enum { PW_ERR_UNKNOWN = 1, PW_ERR_PAYLOAD = 2, PW_ERR_BUSY = 3 };
+
+/* Wi-Fi states and reasons */
+enum { PW_ST_NONE = 0, PW_ST_JOINING = 1, PW_ST_ONLINE = 2, PW_ST_OFFLINE = 3 };
+enum {
+    PW_RS_OK = 0, PW_RS_NOT_FOUND = 1, PW_RS_PASSWORD = 2, PW_RS_NO_ADDRESS = 3,
+    PW_RS_TIMEOUT = 4, PW_RS_LOST = 5, PW_RS_CHIP = 6, PW_RS_BAD_REQUEST = 7
+};
+
+/* GET results (END) */
+enum {
+    PW_OK = 0, PW_NO_WIFI = 1, PW_BAD_URL = 2, PW_DNS = 3, PW_CONNECT = 4,
+    PW_TLS = 5, PW_CERT = 6, PW_HTTP = 7, PW_REDIRECT = 8, PW_TIMEOUT = 9,
+    PW_CUT = 10, PW_HOST = 11, PW_CANCELLED = 12, PW_MEMORY = 13,
+    PW_TNFS = 14    /* protocol 2: the TNFS server said no (its error code is the status) */
+};
+
+/* timings, in milliseconds */
+#define PW_JOIN_TIMEOUT_MS    30000u  /* a join gives up */
+#define PW_RETRY_MS           30000u  /* OFFLINE tries the saved network again */
+#define PW_SERVER_TIMEOUT_MS  30000u  /* the server sent nothing */
+#define PW_HOST_TIMEOUT_MS    60000u  /* the host took nothing */
+#define PW_FRAME_TIMEOUT_MS    2000u  /* a frame start that never completes */
+#define PW_SCAN_TIMEOUT_MS    10000u  /* a scan that never ends */
+#define PW_SETUP_LINGER_MS    10000u  /* setup's network stays this long once online */
+#define PW_SETUP_MAX_MS       (15u * 60000u)  /* setup stops by itself */
+#define PW_MAX_REDIRECTS      5
+#define PW_SCAN_MAX           24
+
+/* The adapter is plugged in (power on, or a new client in the Mac model):
+ * a fresh start. Loads the saved network and starts joining it. */
+void pw_start(void);
+/* Call as often as possible from the main loop. */
+void pw_poll(void);
+/* The host went away (USB reset or remount, port closed): any GET stops,
+ * input and queued output are dropped. The Wi-Fi state stays. */
+void pw_host_reset(void);
+/* Unplugged (Mac model): stop everything, close connections. */
+void pw_stop(void);
+
+/* The platform reports each network a scan finds (any order, repeats ok). */
+void pw_scan_result(const uint8_t *ssid, int ssid_len, int rssi, int channel, int secure);
+
+/* Body bytes queued in DATA frames since the program started (never reset). */
+uint64_t pw_data_sent_total(void);
+
+/* The Mac model's pretend adapters (host/model.c): HELLO says this version,
+ * and with protocol1 it answers as 0.1.0 did (no features, no protocol 2
+ * requests). The Pico leaves them alone. */
+extern const char *pw_opt_version;
+extern int pw_opt_protocol1;
+
+/* Names, for logs and the terminal. */
+const char *pw_result_name(int result);
+const char *pw_reason_name(int reason);
+const char *pw_state_name(int state);
+
+#endif

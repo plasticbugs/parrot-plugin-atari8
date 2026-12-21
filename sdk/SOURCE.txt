@@ -1,3 +1,35 @@
+commit 7044d2450e5d7482331d5c0ae33fd627b775cbeb
+date   2026-12-21T01:51:02-08:00
+about  SDK README: cvnet_get_file() needs its folder; cvnet.h spacing
+copied 2026-12-21T09:51:15Z by hand: a three-way merge, 9d2a605 the base
+
+7044d24 is the cart's branch fujinet (firmware 1.26 fujitest2, built from
+77074df; 7044d24 adds docs only): 1.25 fujitest (e73ca59), the FujiNet
+work after it, and picosetup (9d2a605) merged in, so cvnet has setup and
+FujiNet in one, with one HELLO and one features word (CVNET_FEAT_SETUP,
+BOOTSEL, NO_RADIO; CVNET_FEAT_FUJI bit 8, CVNET_FEAT_TNFS bit 9) and
+CVNET_E_OLD for an adapter without a feature. What came, under these
+paths: cvnet.c/.h, cvnet_pvt.h and cvusb_net.c (FUJI, FUJI RESET and its
+events, TNFS STAT and tnfs:// fetches, CVNET_EXT_MEM), cvappkey.h (new:
+FujiNet's app keys on the card), cvlaunch.h (api 3: a game for the menu
+to start, cvl_return_start(), cvl_leave()), cvk_menu_start() and
+cvf_menu_start() in cvkernel.c/.h and cvframes.c/.h, fsro.c/.h
+(FSRO_WSCRATCH), sdplayer/test/cvserve_sim.py (--four, --fuji,
+--reset-ns), README.md (the FujiNet section), and the tests:
+test/cvnet_test.c, test/cvlaunch_test.c and test/cvappkey_test.c (new),
+test/run.sh (the app keys on FAT16, FAT32 and exFAT images; on Linux
+FAT16 and FAT32 with dosfstools and mtools). Each file the kit hadn't
+changed since 9d2a605 was copied as it is; README.md, cvkernel.c/.h,
+cvframes.c/.h, test/run.sh and cvserve_sim.py by a three-way merge with
+9d2a605 as the base, which kept the kit's own parts below (the exit
+functions, CLOCK 200's --mhz, cvmidiq's test, the README's rows).
+
+The kit's own, with this copy: cvkernel.c and cvframes.c turn a start
+request into a plain return before the plugin's exit function runs
+unless the console is parked, so a start survives only the way it does
+on the cart even when the exit function runs out of time (the exit
+functions aren't in the cart's repository yet).
+
 commit 9d2a60594579b82fba135b60933dc77a7175e2fe
 date   2026-12-21T00:39:31-08:00
 about  SDK cvnet.h: an iPhone joined from its camera doesn't open setup's page
@@ -105,7 +137,9 @@ also, from elsewhere:
   firmware/revc/sdk/cvkernel.c/.h, cvframes.c/.h and README.md
       the kit's own: cvk_on_exit() for the screen kernel, and both exit
       functions bounded by the watchdog (CVK_EXIT_MS, CVF_EXIT_MS), with
-      the task functions doing nothing while one runs. Not in the cart's
+      the task functions doing nothing while one runs; and (with 7044d24)
+      a start request (cvk_menu_start) made a plain return before the
+      exit function runs, unless the console is parked. Not in the cart's
       repository yet: put it there before the next tools/update-sdk.sh
   firmware/revc/sdk/cvclock.c, cvclock.h, CLOCK.md, test/clock.sh,
   test/busloop/, test/cvkernel_sim.py, and in cvfserve.S, cvframes.c,

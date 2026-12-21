@@ -8,7 +8,8 @@ example to copy.
 
 | File | What it is |
 |---|---|
-| `cvlaunch.h` | The launch and return blocks, 1 KB at `0x2007EC00`. The menu fills in the launch block before it starts a plugin, with the plugin's ID, the file to open and where the menu was. The plugin turns it into a return block, with a note for the menu's bottom line. Its `flags` (firmware 1.18) say whether the menu has the light off (`cvl_light_off()`); `cvkernel.c` and `cvframes.c` then hold the LED's output off (the pin's override). It's header-only and portable. |
+| `cvlaunch.h` | The launch and return blocks, 1 KB at `0x2007EC00`. The menu fills in the launch block before it starts a plugin, with the plugin's ID, the file to open and where the menu was. The plugin turns it into a return block, with a note for the menu's bottom line. Its `flags` (firmware 1.18) say whether the menu has the light off (`cvl_light_off()`); `cvkernel.c` and `cvframes.c` then hold the LED's output off (the pin's override). From firmware 1.26 (api 3) a plugin can go back with a game for the menu to start (`cvl_return_start()`, "FujiNet" below). It's header-only and portable. |
+| `cvappkey.h` | FujiNet app keys on the card, `/FujiNet/Settings/CCCCAAKK.key`: the same files the cart's ColecoVision player answers a FujiNet game's app key commands from ("FujiNet" below). Header-only, on `../sdplayer/fsro.h`. |
 | `cvkernel.c/.h` | The console side for a plugin whose ROM is PSG Synth's kernel (`../midihello/midihello.asm`). Core 1 supplies the ROM to the console. This part also has the sound mailbox (`cvk_sound`), VDP write lists (`cvk_list`), the kernel's reports (`cvk_report`) and the power check. On RESET, `cvk_task` gives the console `handoff.asm` during the BIOS's header read, waits for the console to park, writes the return block and reboots into the menu. It's `midihello.c`'s chained build, as a library. |
 | `cvscreen.c/.h` | The screen. You draw into a 256x192 canvas (`../midihello/vdp.h`), and the changes go to the console one list at a time (4K at most, `CVS_LIST_MAX`), using the kernel's HELLO / ACK protocol. It's portable. |
 | `cvsd.c/.h` | The microSD card on SPI0, driven the same way the menu drives it. `cvsd_open_launched()` mounts the card and opens the launch block's file by its first cluster, with no path lookup. If you call `cvsd_resume()` instead of `cvsd_init()`, the plugin keeps using the card as the menu left it, already started (the card responds to CMD58 the way a started card does). That skips starting the card, which takes 0.1 to 1 s. `../cvplay` does this. If it returns false, start the card with `cvsd_init()`. The file system is `../sdplayer/fsro.h` (FAT16, FAT32 and exFAT, with MBR or GPT). A file opens however many pieces it is in on the card: `fs_lba()` looks up a file of up to 1,024 pieces in a table, and follows the FAT for one in more (one FAT sector read now and then, never while the file has 3,072 clusters or fewer). |
@@ -233,9 +234,11 @@ for (;;) {
 `test/run.sh` tests the readers on the Mac, including keyboard and mouse
 reports, pad reports, MIDI in both directions, a MIDI device's
 descriptors, `cvinput.h`, `cvplayers.h`, and the timed MIDI queue
-(`test/cvmidiq_test.c`), `cvnet.c` against a fake adapter, `cvpico.c`
-against fake drives, and TinyUSB's mass storage host with `cvusb_pico.c`
-against model drives (`test/msc_test.c`).
+(`test/cvmidiq_test.c`), `cvnet.c` against a fake adapter (setup,
+FujiNet transactions and TNFS too), the launch and return blocks, the app
+keys on FAT16, FAT32 and exFAT images (FAT16 and FAT32 on Linux, with
+dosfstools and mtools), `cvpico.c` against fake drives, and TinyUSB's mass
+storage host with `cvusb_pico.c` against model drives (`test/msc_test.c`).
 
 ### Wi-Fi: `NET`
 
@@ -279,7 +282,10 @@ for (;;) {
   the network and takes its password, so it never comes to the cart),
   `cvnet_setup()` to follow it, `cvnet_bootsel()` (restart in the USB
   bootloader, for an update), and `cvnet_adapter_features()`, whose
-  `CVNET_FEAT_NO_RADIO` says the Pico is a Pico 2 without Wi-Fi.
+  `CVNET_FEAT_NO_RADIO` says the Pico is a Pico 2 without Wi-Fi. From
+  Parrot Wi-Fi 0.2.1, `CVNET_FEAT_FUJI` and `CVNET_FEAT_TNFS` add
+  FujiNet's network device and TNFS files ("FujiNet" below). A request
+  the adapter has no feature bit for ends with `CVNET_E_OLD` at once.
 
 ### A Pico's firmware from the cart: `PICO_UF2`
 
@@ -320,6 +326,160 @@ cvpico_words(cvpico_state());                       // plain words for the scree
 - Pulled out halfway, the Pico keeps its bootloader (Parrot Wi-Fi's image
   has a hash the bootloader checks), so plugging it in again and writing
   again works.
+
+### FujiNet
+
+FujiNet games talk to a network adapter through FujiNet's devices: the
+Fuji device (`$70`: app keys and settings) and the network units N1-N8
+(`$71`-`$78`: OPEN, STATUS, READ, WRITE, CLOSE on a URL). The cart's
+ColecoVision player (ColecoVision 1.3.0, firmware 1.26) runs FujiNet ColecoVision games
+itself. A plugin can do three more things: read files from TNFS servers
+(FujiNet's file servers), set app keys for a game, and hand the menu a
+game to start. An emulator plugin can also be a FujiNet for the machine
+it emulates.
+
+**The adapter.** Parrot Wi-Fi 0.2.1 or later (protocol 2). Don't go by
+the version number: `cvnet_adapter_features()` says what it can do, and
+without the bit, the call answers `CVNET_E_OLD`.
+
+| Bit | What it gives |
+|---|---|
+| `CVNET_FEAT_TNFS` (bit 9) | `tnfs://host[:port]/path` URLs in `cvnet_get()`, `cvnet_get_file()` and `cvnet_stat()` |
+| `CVNET_FEAT_FUJI` (bit 8) | the network units: `cvnet_fuji()`, `cvnet_fuji_answer()`, `cvnet_fuji_cancel()`, `cvnet_fuji_reset()`, `cvnet_fuji_events()` |
+
+The network itself must be up too: `cvnet_wifi()` says `CVNET_WIFI_ONLINE`.
+
+**Files from a TNFS server.** These are the requests of `NET` above, one
+at a time, with `cvnet_job()` to see how they ended.
+
+```c
+cvnet_stat("tnfs://apps.irata.online/fujiblast/coleco/fujiblst.col");
+// ... cvnet_job() == 0, then:
+cvnet_stat_t st;
+cvnet_stat_result(&st);         // st.size, st.modified (Unix time), st.mode
+cvnet_get_file("tnfs://apps.irata.online/fujiblast/coleco/fujiblst.col",
+               &fs, "/FujiNet/ColecoVision", "fujiblst.new", st.size, NULL);
+```
+
+- A URL is 1,000 characters at most (`CVNET_E_ARG`). TNFS is UDP port
+  16384 unless the URL gives another.
+- If the server says no, the request ends with `CVNET_E_ADAPTER`, and
+  `cvnet_job_t` has `why` = `CVNET_GET_TNFS` and `http` = the server's
+  TNFS error (2: no such file). `cvnet_words()` gives plain words.
+- `cvnet_get_file()` doesn't make folders: make `/FujiNet` and
+  `/FujiNet/ColecoVision` first with fsro's `fs_mkdir()` (a folder that
+  is there already is left as it is); without the folder the call
+  returns `CVNET_E_CARD`.
+- `cvnet_get_file()` with a `sha256` of NULL still checks the file read
+  back from the card against the body. Give the file a temporary name,
+  then delete the old one and rename (fsro's `fs_delete()`,
+  `fs_rename()`), so a cut download never replaces a good copy. Keep the
+  size and time from `cvnet_stat()` to fetch again only when they change.
+- The adapter retries a TNFS request 6 times, up to 3 s apart, and then
+  ends it.
+
+**App keys** (`cvappkey.h`). A key is a file, `/FujiNet/Settings/CCCCAAKK.key`
+(creator, app and key in lower-case hex), holding the key's bytes and
+nothing else, 64 at most. A key that isn't there reads as no bytes, as on
+a FujiNet.
+
+```c
+#include "cvappkey.h"
+static uint8_t sec[512];
+int n = cvak_read(&fs, sec, CVAK_LOBBY_CREATOR, CVAK_LOBBY_APP, CVAK_KEY_NAME, buf, CVAK_MAX);
+if (n == FS_ENOFILE) ...                        // no name yet
+cvak_write(&fs, sec, 1, 1, 16, (const uint8_t *)url, strlen(url));   // FS_OK or an FS_* error
+```
+
+- The keys every FujiNet lobby shares are creator 1, app 1. Key 0 is the
+  player's name (2-8 characters, A-Z and 0-9). Key N is the server URL of
+  the room picked for the game of type N, for example
+  `tcp://fujinet.online:9910/?table=blast1` for FujiBlast (16). M.U.L.E.
+  is 17 and FujiBarrage 19.
+- `cvak_write()` makes `/FujiNet` and `/FujiNet/Settings` if they aren't
+  there. A write cut short by the power leaves the old key or the new
+  one. It needs `fs` mounted with writes, as `cvnet_get_file()` does.
+- Both calls use `fs`'s open file, so not while a download is running.
+- The cart's ColecoVision player answers a game's app key commands
+  (`$DC` open, `$DD` read, `$DE` write, `$DB` close) from these files,
+  and NAKs the Fuji device's other commands.
+
+**Starting a game from the menu** (`cvlaunch.h`, firmware 1.26 and
+later). A plugin that fetched a ColecoVision FujiNet game goes back to
+the menu with the game's path, and the menu starts it with its
+ColecoVision player, as if A were pressed on it in its folder. When the
+game ends (RESET), the menu comes back to where it started the plugin.
+
+```c
+if (!cvl_menu_starts(CVL_BLOCK)) ...            // an older menu: say the firmware needs updating
+cvk_menu_start("/FujiNet/ColecoVision/fujiblst.col", "Couldn't start FujiBlast");   // cvf_menu_start() with cvframes
+for (;;) cvk_task(time_us_32());                // as always: it goes once the console is parked
+```
+
+- `cvk_menu_start()` (or `cvf_menu_start()`) writes the request into the
+  return block (`cvl_return_start()`) and sends the console back as the
+  fire buttons and `*` held do. Keep calling `cvk_task()`; it doesn't
+  return once the console is parked. If the console is switched off on
+  the way, the return is a plain one, so nothing starts by itself at the
+  next power-on.
+- The path is from the card's root, 255 bytes at most. The call returns
+  false, and does nothing, for one that can't be a path, or with a menu
+  older than 1.26.
+- The menu starts only a file it lists as a ColecoVision game, with the
+  bar on it. If the file isn't there, or isn't a ColecoVision game, the
+  menu shows its folder with a note on the bottom line: yours, or its own.
+- A menu older than 1.26 doesn't know the request: it goes back to the
+  plugin's place with your note. `cvl_menu_starts()` tells you first.
+
+**The folders.**
+
+| Folder | What's in it |
+|---|---|
+| `/FujiNet/Settings` | App keys, `CCCCAAKK.key`. The cart's ColecoVision player reads and writes the same files for the games' `$DB`-`$DE` commands. |
+| `/FujiNet/ColecoVision` | ColecoVision FujiNet games (`.col`, `.rom`), as a lobby saves them. The menu lists them as ColecoVision games. A file with `FUJI` at offset `$7CFC` (32K, or 32K plus 1 to 12 APPBANK pages of 8K) plays in FujiNet mode. |
+
+Another system's plugin keeps its FujiNet files in a folder of its own in
+`/FujiNet`, named for the system.
+
+**Being a FujiNet in an emulator** (`CVNET_FEAT_FUJI`). Pass each of the
+emulated machine's transactions with units `$71`-`$78` to the adapter as
+the machine made it, and answer `$70` yourself, with app keys from
+`cvappkey.h`.
+
+```c
+cvnet_fuji_reset(false);                        // once the adapter is there, and when the machine restarts
+cvnet_fuji_t q = {.unit = 0x71, .cmd = 'O', .nparam = 2, .psize = {1, 1}, .pval = {12, 0},
+                  .payload = spec, .plen = spec_len};    // "N:TCP://fujinet.online:9910/"
+static uint8_t data[CVNET_FUJI_DATA];
+if (cvnet_fuji(&q, data, sizeof data) == CVNET_BUSY) {
+    cvnet_fuji_answer_t a;
+    int r;
+    while ((r = cvnet_fuji_answer(&a)) == CVNET_BUSY) { cvusb_task(); cvnet_poll(); }
+    // r == 0: a.answer is $06 (ACK) or $15 (NAK), a.len bytes in data
+}
+```
+
+- One transaction at a time, beside the other requests (it doesn't wait
+  for a fetch, and a fetch doesn't wait for it). Most take a USB round
+  trip, 1 to 3 ms. An OPEN, or an HTTP unit's first STATUS or READ, waits
+  for the network, 10 s at most.
+- At most 8 parameters (1, 2 or 4 bytes each) and a 320-byte payload. An
+  answer holds 1,022 bytes at most, so ask for a READ over that in two.
+- `CVNET_E_BUSY` from `cvnet_fuji()`: one is out, or the USB port has no
+  room this moment. Try again on the next pass.
+- When the answer fails: `CVNET_E_TIMEOUT` (30 s), `CVNET_E_LOST` (the
+  adapter went), `CVNET_E_ADAPTER` (it called the request bad).
+- `cvnet_fuji_reset(true)` turns on events: `cvnet_fuji_events()` then has
+  a bit for each unit that got data or lost its connection ($71 is bit 0),
+  for an emulated interrupt line.
+- RAM: with `CVNET_EXT_MEM=1` (a compile definition) the cvnet buffers go
+  in `CVNET_MEM_SIZE` (12K) bytes you give with `cvnet_memory()`, before
+  `cvusb_start()`.
+
+The ColecoVision player is the full example (`../cvplay/fnpw.h`:
+`fn_pw_start()`, `fn_pw_poll()`). `../cvplay/test/fnrig.sh` runs a real
+FujiNet game in headless MAME against the cart's code and the adapter's
+Mac model.
 
 ## Pictures made on the cart: `cvframes`
 

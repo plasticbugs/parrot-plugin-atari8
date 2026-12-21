@@ -29,7 +29,9 @@
 //
 // It ends at PC_END milliseconds, as if RESET had been pressed, or when the
 // script holds both fire buttons and * (joy=fire+fire2 key=*), or a USB
-// pad's Select and Start (pad=minus+plus), for 2 seconds (cvhome.h). The
+// pad's Select and Start (pad=minus+plus), for 2 seconds (cvhome.h), or a
+// frame after cvk_menu_start() or cvf_menu_start() (the log names the game
+// the menu would start). The
 // plugin's exit function (cvk_on_exit, cvf_on_exit) runs then, as on the
 // cart, with its time on this clock: past it, the watchdog's reboot cuts it
 // off and the run fails. Then the screen
@@ -176,6 +178,7 @@ static int fails;
 static uint64_t t_task;        // the last cvk_task()/cvf_task(): see polled()
 static bool home_off;           // cvk_home(false) / cvf_home(false)
 static const char *end_why;     // the controllers' way back to the menu, if that ended it
+static uint64_t menu_start_at;   // cvk_menu_start()/cvf_menu_start(): when the console went home (0: not asked)
 static bool task_failed;
 static void console_step(void);
 
@@ -1294,6 +1297,25 @@ void cvf_note_now(void) {}
 void cvf_on_exit(void (*fn)(void)) { f_exit = fn; }
 void cvk_on_exit(void (*fn)(void)) { k_exit = fn; }
 
+// a game for the menu to start (cvlaunch.h's api 3), as sdk/cvkernel.c and
+// cvframes.c ask for it: the request in the return block, then the console
+// sent home as the controllers' way back sends it. The run ends a frame
+// later, when the console would be parked, and the log says what the menu
+// would start. False, as on the cart, with no launch block (PC_NO_LAUNCH),
+// or a path that can't be one.
+bool cvk_menu_start(const char *path, const char *why) {
+    cvl_t *b = CVL_BLOCK;
+    if (!cvl_ok(b) || !cvl_menu_starts(b) || !cvl_return_start(b, path, why)) {
+        logline("cvk_menu_start(\"%s\"): false", path ? path : "(null)");
+        return false;
+    }
+    cvk_note(why);
+    if (!menu_start_at) menu_start_at = now_us | 1;
+    logline("cvk_menu_start(\"%s\"): the console goes back to the menu", path);
+    return true;
+}
+bool cvf_menu_start(const char *path, const char *why) { return cvk_menu_start(path, why); }
+
 // the exit function, on the way back to the menu, as the cart runs it: with
 // the watchdog set to its time (CVK_EXIT_MS, CVF_EXIT_MS) on the models'
 // clock. If the time runs out first, the cart reboots into the menu where it
@@ -1848,8 +1870,12 @@ static void finish(void) {
         logline("%u lists back to back, %u to %u T each by MAME's costs, %u run again (%u of them lists of samples)", f_b2b_lists,
                 f_b2b_min, f_b2b_max, f_reruns, f_reruns_long);
     const bool returned = exit_run(k_exit, CVK_EXIT_MS, "cvk_on_exit") && exit_run(f_exit, CVF_EXIT_MS, "cvf_on_exit");
-    if (returned) logline("%s: back to the menu, its bottom line \"%s\"", end_why ? "the controllers" : "RESET", note);
-    else logline("%s: back to the menu where it was, with no note (the watchdog)", end_why ? "the controllers" : "RESET");
+    const char *how = menu_start_at ? "cvk_menu_start" : end_why ? "the controllers" : "RESET";
+    const char *start = cvl_start_path(CVL_BLOCK);
+    if (returned && menu_start_at && start)
+        logline("%s: back to the menu, which starts \"%s\" (if it can't, its bottom line \"%s\")", how, start, note);
+    else if (returned) logline("%s: back to the menu, its bottom line \"%s\"", how, note);
+    else logline("%s: back to the menu where it was, with no note (the watchdog)", how);
     if (k_on && cvs_seen && memcmp(k_vram, cvs_seen->vdp.vram, VRAM_SIZE)) fail("the console's VRAM isn't what the SDK thinks it is");
     if (clash_updates > CLASH_SHOWN)
         fail("and %u more screen updates drew three colours in an 8-pixel run (%u updates, %u runs in all)",
@@ -1899,6 +1925,7 @@ static void console_step(void) {
         home_step();
     }
     script_step(now_us);
+    if (menu_start_at && now_us - menu_start_at >= FRAME_US) finish();   // (the console parked: the NMI's restart)
     if (now_us >= end_us) finish();
 }
 

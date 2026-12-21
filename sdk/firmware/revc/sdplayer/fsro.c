@@ -462,11 +462,43 @@ typedef struct {
 // look elsewhere while it is: the root's bitmap, a folder's parent), the
 // clusters of a chain and their links, a new file's entries. Static (the
 // firmware's stack is small), and shared, as none is in use twice at once.
-static scan_t w_sc, w_aux;
 #define ALLOC_MAX 256                      // clusters a chain written at once (a 128K file in 512-byte clusters)
+#ifdef FSRO_WSCRATCH
+// (Built with FSRO_WSCRATCH, for a plugin short of static RAM: all of it,
+// the functions' own statics too, in memory the plugin hands over before
+// its first write, fs_set_scratch(): FS_WSCRATCH bytes, fsro.h.)
+typedef struct {
+    scan_t sc, aux;
+    uint32_t cl[ALLOC_MAX], nx[ALLOC_MAX];
+    uint8_t ents[RUN_MAX * 32];
+    uint8_t buf[512];
+    uint16_t nm[FS_LNAME];                 // scan()'s
+    char up[FS_LNAME];                     // find_dir()'s
+    uint8_t fi[512];                       // fat_alloc()'s
+    uint16_t map[256];                     // create_exfat()'s
+    pos_t old_pos[RUN_MAX];                // fs_rename()'s
+    uint8_t old_set[RUN_MAX * 32];
+    uint16_t map2[256];
+} wscratch_t;
+_Static_assert(sizeof(wscratch_t) <= FS_WSCRATCH, "fsro.h: FS_WSCRATCH");
+static wscratch_t *ws;
+void fs_set_scratch(void *p) { ws = p; }
+#define w_sc   (ws->sc)
+#define w_aux  (ws->aux)
+#define w_cl   (ws->cl)
+#define w_nx   (ws->nx)
+#define w_ents (ws->ents)
+#define w_buf  (ws->buf)
+#define WSTATIC(type, name, dim, field) type *const name = ws->field
+#define WS_READY() do { if (!ws) return FS_ENOWRITE; } while (0)   // (no scratch given yet: as if no writer)
+#else
+static scan_t w_sc, w_aux;
 static uint32_t w_cl[ALLOC_MAX], w_nx[ALLOC_MAX];
 static uint8_t w_ents[RUN_MAX * 32];
 static uint8_t w_buf[512];
+#define WSTATIC(type, name, dim, field) static type name dim
+#define WS_READY() do { } while (0)
+#endif
 
 static void file_out(fs_file_t *f, const uint16_t *nm, int n, uint64_t size, uint32_t clus, bool contig, uint8_t attr) {
     memset(f, 0, sizeof *f);
@@ -514,7 +546,7 @@ static int scan(fs_t *fs, const fs_file_t *dir, scan_t *sc) {
     uint32_t first = 0;
     uint64_t size = 0;
     bool got_stream = false;
-    static uint16_t nm[FS_LNAME];          // the name being put together
+    WSTATIC(uint16_t, nm, [FS_LNAME], nm); // the name being put together
     sc->last_clus = 0;
     for (;;) {
         uint32_t lba = dir_sector(fs, d);
@@ -619,9 +651,9 @@ static int find_dir(fs_t *fs, const char *path, fs_file_t *dir, fs_file_t *paren
     if (r) return r;
     if (!dir->is_dir) return FS_ENOTDIR;
     if (!parent) return FS_OK;
-    static char up[FS_LNAME];
+    WSTATIC(char, up, [FS_LNAME], up);
     size_t n = strlen(path);
-    if (n >= sizeof up) return FS_ENAME;
+    if (n >= FS_LNAME) return FS_ENAME;
     memcpy(up, path, n + 1);
     while (n && up[n - 1] == '/') up[--n] = 0;     // "/gbc/" -> "/gbc"
     while (n && up[n - 1] != '/') up[--n] = 0;     // -> "/"
@@ -629,6 +661,7 @@ static int find_dir(fs_t *fs, const char *path, fs_file_t *dir, fs_file_t *paren
 }
 
 int fs_name16(fs_t *fs, const char *dirpath, uint32_t clus, uint16_t *name, int max) {
+    WS_READY();
     scan_t *sc_ = &w_sc;
     #define sc (*sc_)
     memset(&sc, 0, sizeof sc);
@@ -685,7 +718,7 @@ static int fat_alloc(fs_t *fs, uint32_t n, uint32_t *first) {
     uint32_t *cl = w_cl, *nx = w_nx;
     if (!n || n > ALLOC_MAX) return FS_EFULL;
     uint32_t hint = 2, end = fs->nclus + 2;
-    static uint8_t fi[512];
+    WSTATIC(uint8_t, fi, [512], fi);
     fi[0] = 0;
     if (fs->fsinfo_lba) {
         const uint8_t *b = get(fs, fs->fsinfo_lba);
@@ -988,7 +1021,7 @@ static int create_fat(fs_t *fs, const fs_file_t *dir, const fs_file_t *parent, s
 
 static int create_exfat(fs_t *fs, const fs_file_t *dir, const fs_file_t *parent, scan_t *sc, uint32_t size, bool folder, fs_file_t *out) {
     int need = sc->need;
-    static uint16_t map[256];
+    WSTATIC(uint16_t, map, [256], map);
     uint32_t cbytes = 512u << fs->spc_shift, first;
     int r = ex_meta(fs);
     if (r || (r = upcase_map(fs, map)) || (r = room(fs, dir, parent, sc))) return r;
@@ -1034,6 +1067,7 @@ static int create_exfat(fs_t *fs, const fs_file_t *dir, const fs_file_t *parent,
 enum { MAKE_FILE, MAKE_EMPTY, MAKE_FOLDER };
 static int create(fs_t *fs, const char *dirpath, const uint16_t *name, int n, uint32_t size, int what, fs_file_t *out, bool *made) {
     *made = false;
+    WS_READY();
     if (n < 1 || n > 255) return FS_ENAME;
     for (int i = 0; i < n; i++)
         if (name[i] < 0x20 || (name[i] < 128 && strchr("\"*/:<>?\\|", name[i]))) return FS_ENAME;
@@ -1144,6 +1178,7 @@ static int fsinfo_freed(fs_t *fs, uint32_t n, uint32_t low) {
 
 int fs_delete(fs_t *fs, const char *dirpath, const uint16_t *name, int n) {
     if (n < 1 || n > 255) return FS_ENAME;
+    WS_READY();
     scan_t *sc_ = &w_sc;
     #define sc (*sc_)
     memset(&sc, 0, sizeof sc);
@@ -1189,9 +1224,10 @@ int fs_rename(fs_t *fs, const char *dirpath, const uint16_t *name, int n, const 
     if (n < 1 || n > 255 || nto < 1 || nto > 255) return FS_ENAME;
     for (int i = 0; i < nto; i++)
         if (to[i] < 0x20 || (to[i] < 128 && strchr("\"*/:<>?\\|", to[i]))) return FS_ENAME;
-    static pos_t old_pos[RUN_MAX];
-    static uint8_t old_set[RUN_MAX * 32];
-    static uint16_t map[256];
+    WS_READY();
+    WSTATIC(pos_t, old_pos, [RUN_MAX], old_pos);
+    WSTATIC(uint8_t, old_set, [RUN_MAX * 32], old_set);
+    WSTATIC(uint16_t, map, [256], map2);
     scan_t *sc = &w_sc;
     memset(sc, 0, sizeof *sc);
     sc->name = name;
@@ -1280,6 +1316,7 @@ int fs_rename(fs_t *fs, const char *dirpath, const uint16_t *name, int n, const 
 // (every other one, then the rest), which makes a fragmented file; on exFAT
 // NoFatChain goes off. Its contents are then in that order: write them after.
 int fs_test_scramble(fs_t *fs, const char *dirpath, const uint16_t *name, int n) {
+    WS_READY();
     static uint32_t cl[ALLOC_MAX], ord[ALLOC_MAX], nx[ALLOC_MAX];
     scan_t *sc = &w_sc;
     memset(sc, 0, sizeof *sc);

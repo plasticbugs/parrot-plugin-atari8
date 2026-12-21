@@ -6,6 +6,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "cvnet.h"
+
 // The adapter's USB serial port: 0 while none is mounted, else a number
 // that changes each time one is (a replug is a new adapter).
 uint32_t cvnet_port_id(void);
@@ -18,6 +20,13 @@ int cvnet_port_read(uint8_t *buf, int max, bool waiting);
 // Room for bytes out now, and bytes out: all of them or none (false).
 uint32_t cvnet_port_room(void);
 bool cvnet_port_write(const uint8_t *buf, uint32_t n);
+
+#if CVNET_EXT_MEM
+// The rings in memory cvnet_memory() gives (CVNET_PORT_MEM bytes), before
+// the adapter can mount
+#define CVNET_PORT_MEM 6144u
+void cvnet_port_memory(void *mem);
+#endif
 
 #if CVUSB_NET
 // cvusb_net.c, from cvusb.c's host task: bytes between TinyUSB and the rings

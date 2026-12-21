@@ -8,7 +8,12 @@
 // frames, late replies to an old request, and an adapter that goes silent.
 // Protocol 2: HELLO [2] to an old adapter (bad payload, then an empty HELLO)
 // and to a new one (its features), setup's start, events and stop, no
-// radio, and BOOTSEL with its magic.
+// radio, and BOOTSEL with its magic; FujiNet transactions (FUJI) answered,
+// cut short by the data buffer, refused, cancelled with a late answer
+// dropped, timed out, lost with the adapter and beside a fetch; FUJI RESET
+// and its events; TNFS STAT and a TNFS fetch; and an older adapter, which
+// has none of them. Built twice by test/run.sh: as plugins have it, and
+// with CVNET_EXT_MEM (the buffers in memory given).
 // The card's side (cvnet_get_file) is tried in the kit's models, on card
 // images, with the adapter's own model.
 #include <stdio.h>
@@ -94,6 +99,68 @@ static void end(uint8_t tag, uint8_t result) {
     getting = false;
 }
 
+// FujiNet transactions: unit, command, parameter count, (size, value) each, payload.
+//   'E'  ACK, status 1, the request's payload as it came (unit, command, count, parameters, payload)
+//   'R'  READ: ACK and the length asked for (1022 at most) of bytes i * 3
+//   'S'  STATUS: ACK, status 1, 4 bytes
+//   'D'  answered only after fuji_delay passes of the fake (or never: 'X')
+//   'Q'  ERROR bad payload
+//   unit outside $71-$78: NAK 146; parameters that don't add up: ERROR bad payload
+static int fuji_resets, fuji_reset_flags, fuji_seen, stats, tnfs_gets;
+static int fuji_delay, fuji_held_tag = -1;
+static uint8_t fuji_last[400];
+static uint16_t fuji_last_len;
+
+static void fake_request(uint8_t type, uint8_t tag, const uint8_t *p, uint16_t len);
+static void fake_fuji(uint8_t tag, const uint8_t *p, uint16_t len) {
+    uint8_t r[1100];
+    fuji_seen++;
+    memcpy(fuji_last, p, len < sizeof fuji_last ? len : sizeof fuji_last);
+    fuji_last_len = len;
+    if (len < 3) { r[0] = 2, r[1] = 0x10; reply(0xFF, tag, r, 2); return; }
+    uint16_t at = 3;
+    uint32_t v0 = 0;
+    for (int i = 0; i < p[2]; i++) {
+        if (at >= len || (p[at] != 1 && p[at] != 2 && p[at] != 4) || at + 1 + p[at] > len) {
+            r[0] = 2, r[1] = 0x10;
+            reply(0xFF, tag, r, 2);
+            return;
+        }
+        if (i == 0) for (int k = 0; k < p[at]; k++) v0 |= (uint32_t)p[at + 1 + k] << (8 * k);
+        at = (uint16_t)(at + 1 + p[at]);
+    }
+    if (p[0] < 0x71 || p[0] > 0x78) { r[0] = 0x15, r[1] = 146; reply(0x90, tag, r, 2); return; }
+    switch (p[1]) {
+    case 'E':
+        r[0] = 0x06, r[1] = 1;
+        memcpy(r + 2, p, len);
+        reply(0x90, tag, r, (uint16_t)(2 + len));
+        return;
+    case 'R': {
+        uint32_t k = v0 > 1022 ? 1022 : v0;
+        r[0] = 0x06, r[1] = 1;
+        for (uint32_t i = 0; i < k; i++) r[2 + i] = (uint8_t)(i * 3);
+        reply(0x90, tag, r, (uint16_t)(2 + k));
+        return;
+    }
+    case 'S':
+        r[0] = 0x06, r[1] = 1, r[2] = 5, r[3] = 0, r[4] = 1, r[5] = 1;
+        reply(0x90, tag, r, 6);
+        return;
+    case 'D': case 'X':
+        fuji_held_tag = p[1] == 'D' ? tag : -2;
+        return;
+    case 'Q':
+        r[0] = 2, r[1] = 0x10;
+        reply(0xFF, tag, r, 2);
+        return;
+    default:
+        r[0] = 0x15, r[1] = 146;
+        reply(0x90, tag, r, 2);
+        return;
+    }
+}
+
 static void fake_request(uint8_t type, uint8_t tag, const uint8_t *p, uint16_t len) {
     uint8_t r[1024];
     switch (type) {
@@ -114,6 +181,31 @@ static void fake_request(uint8_t type, uint8_t tag, const uint8_t *p, uint16_t l
                              (uint8_t)features, (uint8_t)(features >> 8)};
         return reply(0x81, tag, h, sizeof h);
     }
+    case 0x10: case 0x11: case 0x12: case 0x13:     // protocol 2's
+        if (proto < 2) {
+            r[0] = 1, r[1] = type;
+            return reply(0xFF, tag, r, 2);
+        }
+        if (type == 0x10) return fake_fuji(tag, p, len);
+        if (type == 0x11) {
+            fuji_resets++;
+            fuji_reset_flags = len ? p[0] : 0;
+            r[0] = 0;
+            return reply(0x91, tag, r, 1);
+        }
+        if (type == 0x13) {                         // TNFS STAT: url
+            stats++;
+            const bool there = len > 2 && memchr(p + 2, 'X', len - 2) == NULL;
+            memset(r, 0, 16);
+            r[0] = there ? 0 : 14, r[1] = there ? 0 : 2;
+            r[2] = 0xA4, r[3] = 0x81;               // mode 0x81A4
+            r[4] = 0x00, r[5] = 0xE0, r[6] = 0x00;  // 57,344 bytes
+            r[8] = 0x10, r[9] = 0x20, r[10] = 0x30, r[11] = 0x40;
+            r[12] = 1;
+            return reply(0x93, tag, r, 16);
+        }
+        tnfs_gets++;
+        return fake_request(6, tag, p, len);        // TNFS GET: as GET
     case 9: {                                       // SETUP
         if (proto == 1) { r[0] = 1, r[1] = type; return reply(0xFF, tag, r, 2); }
         setups++;
@@ -211,6 +303,11 @@ static void fake_task(void) {
     }
     memmove(from_cart, from_cart + at, fc_len - at);
     fc_len -= at;
+    if (fuji_held_tag >= 0 && fuji_delay && !--fuji_delay) {      // the delayed answer, late
+        const uint8_t r[3] = {0x06, 1, 0xEE};
+        reply(0x90, (uint8_t)fuji_held_tag, r, 3);
+        fuji_held_tag = -1;
+    }
     while (getting && credit && body_sent < body_len) {
         if (body_sent >= cut_at) { end(get_tag, 10); return; }
         uint32_t m = body_len - body_sent;
@@ -233,6 +330,10 @@ int cvnet_port_read(uint8_t *buf, int max, bool waiting) {
     return n;
 }
 uint32_t cvnet_port_room(void) { return port ? (uint32_t)(sizeof from_cart - fc_len) : 0; }
+#if CVNET_EXT_MEM
+static void *port_mem;
+void cvnet_port_memory(void *mem) { port_mem = mem; }
+#endif
 bool cvnet_port_write(const uint8_t *buf, uint32_t n) {
     if (!port || fc_len + n > sizeof from_cart) return false;
     memcpy(from_cart + fc_len, buf, n);
@@ -462,6 +563,26 @@ static void test_silent(void) {
     answers = true;
 }
 
+// ---- protocol 2 -------------------------------------------------------------------------------
+static uint8_t fdata[1100];
+
+// a transaction to its end: its result, *a its answer
+static int fuji_wait(int passes, cvnet_fuji_answer_t *a) {
+    for (int i = 0; i < passes && cvnet_fuji_answer(a) == CVNET_BUSY; i++) run(1);
+    return cvnet_fuji_answer(a);
+}
+
+static void test_old_adapter(void) {
+    // a protocol 1 adapter: no features, so no FujiNet and no TNFS
+    cvnet_fuji_t t = {.unit = 0x71, .cmd = 'S'};
+    CHECK(cvnet_adapter() && cvnet_adapter_features() == 0);
+    CHECK(cvnet_fuji(&t, fdata, sizeof fdata) == CVNET_E_OLD);
+    CHECK(cvnet_fuji_reset(false) == CVNET_E_OLD);
+    CHECK(cvnet_get("tnfs://apps.irata.online/fujiblast/coleco/fujiblst.col", sink, NULL, 100000) == CVNET_E_OLD);
+    CHECK(cvnet_stat("tnfs://apps.irata.online/x") == CVNET_E_OLD);
+    CHECK(!strcmp(cvnet_words(CVNET_E_OLD, NULL), "The Wi-Fi adapter needs an update for that."));
+}
+
 static void test_protocol2(void) {
     // the old adapter above: HELLO [2] first, then an empty one
     CHECK(hellos_with_payload >= 1 && hellos_empty >= 1);
@@ -493,6 +614,12 @@ static void test_protocol2(void) {
     plug(true);
     run(50);
     CHECK(cvnet_adapter() && cvnet_adapter_protocol() == 2 && cvnet_adapter_features() == 3);
+    {                                         // 0.2.0: setup, but no FujiNet and no TNFS
+        cvnet_fuji_t t = {.unit = 0x71, .cmd = 'S'};
+        CHECK(cvnet_fuji(&t, fdata, sizeof fdata) == CVNET_E_OLD && cvnet_fuji_reset(false) == CVNET_E_OLD);
+        CHECK(cvnet_stat("tnfs://apps.irata.online/x") == CVNET_E_OLD);
+        CHECK(cvnet_get("tnfs://apps.irata.online/x", sink, NULL, 100) == CVNET_E_OLD);
+    }
     CHECK(!strcmp(cvnet_adapter_version(), "0.2.0") && hellos_empty == 0);
     cvnet_setup_t su;
     CHECK(!cvnet_setup(&su) && su.phase == CVNET_SETUP_OFF);
@@ -548,8 +675,148 @@ static void test_protocol2(void) {
     run(50);
 }
 
+static void test_proto2(void) {
+    proto = 2;
+    features = 0x0303;                  // setup, BOOTSEL, FUJI and TNFS (0.2.1)
+    hellos_with_payload = hellos_empty = 0;
+    plug(false);
+    run(5);
+    plug(true);
+    run(50);
+    CHECK(cvnet_adapter() && !strcmp(cvnet_adapter_version(), "0.2.0"));
+    CHECK(cvnet_adapter_features() == (CVNET_FEAT_SETUP | CVNET_FEAT_BOOTSEL | CVNET_FEAT_FUJI | CVNET_FEAT_TNFS));
+    CHECK(cvnet_adapter_protocol() == 2 && hellos_empty == 0);
+    run(4000);
+    cvnet_wifi_t w;
+    CHECK(cvnet_wifi(&w) && w.state == CVNET_WIFI_ONLINE);
+}
+
+static void test_fuji(void) {
+    cvnet_fuji_answer_t a;
+    CHECK(cvnet_fuji_answer(&a) == CVNET_OK);              // none yet
+    CHECK(cvnet_fuji_reset(true) == CVNET_OK);
+    run(3);
+    CHECK(fuji_resets == 1 && fuji_reset_flags == 1);
+    // an echo: the parameters with their sizes, and the payload, as sent
+    uint8_t pay[CVNET_FUJI_PAYLOAD];
+    for (int i = 0; i < CVNET_FUJI_PAYLOAD; i++) pay[i] = (uint8_t)(255 - i);
+    cvnet_fuji_t t = {.unit = 0x71, .cmd = 'E', .nparam = 3, .psize = {1, 2, 4}, .pval = {0x12, 0x3456, 0x789ABCDE},
+                      .payload = pay, .plen = CVNET_FUJI_PAYLOAD};
+    CHECK(cvnet_fuji(&t, fdata, sizeof fdata) == CVNET_BUSY);
+    CHECK(cvnet_fuji(&t, fdata, sizeof fdata) == CVNET_E_BUSY);   // one at a time
+    CHECK(fuji_wait(50, &a) == CVNET_OK);
+    static const uint8_t head[] = {0x71, 'E', 3, 1, 0x12, 2, 0x56, 0x34, 4, 0xDE, 0xBC, 0x9A, 0x78};
+    CHECK(a.answer == 0x06 && a.status == 1 && a.len == sizeof head + CVNET_FUJI_PAYLOAD);
+    CHECK(!memcmp(fdata, head, sizeof head) && !memcmp(fdata + sizeof head, pay, CVNET_FUJI_PAYLOAD));
+    CHECK(fuji_wait(1, &a) == CVNET_OK && a.len == sizeof head + CVNET_FUJI_PAYLOAD);   // (it stays till the next)
+    // a READ for more than a frame holds: 1022, cut to the buffer given
+    cvnet_fuji_t rd = {.unit = 0x72, .cmd = 'R', .nparam = 1, .psize = {2}, .pval = {2000}};
+    CHECK(cvnet_fuji(&rd, fdata, sizeof fdata) == CVNET_BUSY && fuji_wait(50, &a) == CVNET_OK);
+    CHECK(a.answer == 0x06 && a.len == CVNET_FUJI_DATA && fdata[1021] == (uint8_t)(1021 * 3));
+    memset(fdata, 0x55, sizeof fdata);
+    CHECK(cvnet_fuji(&rd, fdata, 100) == CVNET_BUSY && fuji_wait(50, &a) == CVNET_OK);
+    CHECK(a.len == 100 && fdata[99] == (uint8_t)(99 * 3) && fdata[100] == 0x55);
+    // refused here: units, sizes, payloads that can't be
+    cvnet_fuji_t bad = t;
+    bad.unit = 0x70;
+    CHECK(cvnet_fuji(&bad, fdata, sizeof fdata) == CVNET_E_ARG);
+    bad = t, bad.psize[1] = 3;
+    CHECK(cvnet_fuji(&bad, fdata, sizeof fdata) == CVNET_E_ARG);
+    bad = t, bad.plen = CVNET_FUJI_PAYLOAD + 1;
+    CHECK(cvnet_fuji(&bad, fdata, sizeof fdata) == CVNET_E_ARG);
+    bad = t, bad.nparam = 9;
+    CHECK(cvnet_fuji(&bad, fdata, sizeof fdata) == CVNET_E_ARG);
+    // the adapter's NAK for a command it hasn't, and its ERROR
+    cvnet_fuji_t q = {.unit = 0x73, .cmd = 0x99};
+    CHECK(cvnet_fuji(&q, fdata, sizeof fdata) == CVNET_BUSY && fuji_wait(50, &a) == CVNET_OK);
+    CHECK(a.answer == 0x15 && a.status == 146 && a.len == 0);
+    q.cmd = 'Q';
+    CHECK(cvnet_fuji(&q, fdata, sizeof fdata) == CVNET_BUSY && fuji_wait(50, &a) == CVNET_E_ADAPTER);
+    // cancelled, and its answer late: dropped, the next one's taken
+    cvnet_fuji_t d = {.unit = 0x71, .cmd = 'D'};
+    fuji_delay = 20;
+    CHECK(cvnet_fuji(&d, fdata, sizeof fdata) == CVNET_BUSY);
+    run(3);
+    CHECK(cvnet_fuji_answer(&a) == CVNET_BUSY);
+    cvnet_fuji_cancel();
+    CHECK(cvnet_fuji_answer(&a) == CVNET_E_CANCELLED);
+    cvnet_fuji_t st = {.unit = 0x71, .cmd = 'S', .nparam = 2, .psize = {1, 1}};
+    CHECK(cvnet_fuji(&st, fdata, sizeof fdata) == CVNET_BUSY && fuji_wait(50, &a) == CVNET_OK);
+    CHECK(a.len == 4 && fdata[0] == 5 && fdata[2] == 1);
+    run(30);                                                // (the late one comes: nothing changes)
+    CHECK(fuji_held_tag == -1 && cvnet_fuji_answer(&a) == CVNET_OK && a.len == 4 && fdata[0] == 5);
+    // a slow answer (an OPEN waiting for the network) is waited for
+    fuji_delay = 3000;
+    CHECK(cvnet_fuji(&d, fdata, sizeof fdata) == CVNET_BUSY);
+    CHECK(fuji_wait(5000, &a) == CVNET_OK && a.len == 1 && fdata[0] == 0xEE);
+    // events, after a reset that asked for them
+    uint8_t r[8] = {0x72, 10, 0, 1};
+    reply(0xC8, 0, r, 4);
+    r[0] = 0x78;
+    reply(0xC8, 0, r, 4);
+    run(2);
+    CHECK(cvnet_fuji_events() == 0x82 && cvnet_fuji_events() == 0);
+    // beside a fetch: both go on
+    static const uint8_t abc[] = "abc";
+    for (uint32_t i = 0; i < sizeof big; i++) big[i] = (uint8_t)(i * 7 + (i >> 9));
+    body = big;
+    body_len = 30000;
+    got_n = 0;
+    cvnet_job_t j;
+    CHECK(cvnet_get("https://x/y", sink, NULL, 200000) == CVNET_BUSY);
+    run(3);
+    CHECK(cvnet_fuji(&st, fdata, sizeof fdata) == CVNET_BUSY && fuji_wait(50, &a) == CVNET_OK && a.len == 4);
+    CHECK(cvnet_job(&j) == CVNET_BUSY);
+    CHECK(wait_job(5000, &j) == CVNET_OK && got_n == 30000 && !memcmp(got, big, 30000));
+    (void)abc;
+}
+
+static void test_fuji_timeout_and_loss(void) {
+    cvnet_fuji_answer_t a;
+    cvnet_fuji_t x = {.unit = 0x71, .cmd = 'X'};
+    CHECK(cvnet_fuji(&x, fdata, sizeof fdata) == CVNET_BUSY);
+    CHECK(fuji_wait(40000, &a) == CVNET_E_TIMEOUT);
+    CHECK(cvnet_adapter());                                 // (its status still came: not gone)
+    fuji_held_tag = -1;
+    CHECK(cvnet_fuji(&x, fdata, sizeof fdata) == CVNET_BUSY);
+    run(5);
+    plug(false);
+    CHECK(fuji_wait(5, &a) == CVNET_E_LOST);
+    cvnet_fuji_t st = {.unit = 0x71, .cmd = 'S'};
+    CHECK(cvnet_fuji(&st, fdata, sizeof fdata) == CVNET_E_NO_ADAPTER);
+    plug(true);
+    run(50);
+    CHECK(cvnet_adapter_features() & CVNET_FEAT_FUJI);
+    fuji_held_tag = -1;
+    CHECK(cvnet_fuji(&st, fdata, sizeof fdata) == CVNET_BUSY && fuji_wait(50, &a) == CVNET_OK && a.len == 4);
+}
+
+static void test_tnfs(void) {
+    cvnet_job_t j;
+    cvnet_stat_t s;
+    CHECK(cvnet_stat("https://x/y") == CVNET_E_ARG);
+    CHECK(cvnet_stat("TNFS://apps.irata.online/fujiblast/coleco/fujiblst.col") == CVNET_BUSY);
+    CHECK(wait_job(100, &j) == CVNET_OK && cvnet_stat_result(&s));
+    CHECK(s.result == 0 && s.size == 57344 && s.mode == 0x81A4 && s.modified == 0x40302010 && s.created == 1);
+    CHECK(cvnet_stat("tnfs://apps.irata.online/X") == CVNET_BUSY);
+    CHECK(wait_job(100, &j) == CVNET_E_ADAPTER && j.why == CVNET_GET_TNFS && j.http == 2 && !cvnet_stat_result(&s));
+    CHECK(!strcmp(cvnet_words(CVNET_E_ADAPTER, &j), "The file server said no."));
+    const int g0 = tnfs_gets;
+    for (uint32_t i = 0; i < sizeof big; i++) big[i] = (uint8_t)(i * 7 + (i >> 9));
+    body = big;
+    body_len = 57344;
+    got_n = 0;
+    CHECK(cvnet_get("tnfs://apps.irata.online/fujiblast/coleco/fujiblst.col", sink, NULL, 100000) == CVNET_BUSY);
+    CHECK(wait_job(5000, &j) == CVNET_OK && got_n == 57344 && !memcmp(got, big, 57344) && tnfs_gets == g0 + 1);
+}
+
 int main(void) {
+#if CVNET_EXT_MEM
+    static uint64_t mem[CVNET_MEM_SIZE / 8];
+    cvnet_memory(mem);
+#endif
     test_find();
+    test_old_adapter();
     test_events();
     test_scan_join();
     test_get();
@@ -557,6 +824,10 @@ int main(void) {
     test_cancel_and_late();
     test_silent();
     test_protocol2();
-    printf("cvnet_test: %d checks, %d failed\n", checks, fails);
+    test_proto2();
+    test_fuji();
+    test_fuji_timeout_and_loss();
+    test_tnfs();
+    printf("cvnet_test%s: %d checks, %d failed\n", CVNET_EXT_MEM ? " (CVNET_EXT_MEM)" : "", checks, fails);
     return fails != 0;
 }

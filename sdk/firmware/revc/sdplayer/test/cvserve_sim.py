@@ -2,7 +2,7 @@
 """cvserve_sim.py -- core 1's game bus loop, run against a model of the
 ColecoVision bus.
 
-    python3 -I test/cvserve_sim.py ../cvplay/build/cvgames.elf [--flat] [--old] [--seed N] [--ops N] [--mhz N] [--quiet]
+    python3 -I test/cvserve_sim.py ../cvplay/build/cvgames.elf [--flat] [--four] [--old] [--seed N] [--ops N] [--mhz N] [--quiet]
 
 It runs the firmware's own object code (objdump's disassembly of
 cv_serve_game, interpreted here with Cortex-M33 cycle counts: load or store
@@ -15,6 +15,22 @@ nothing else was. It prints the smallest margin seen.
 
 --old runs the loop this one replaced (serve_game, on_game_select,
 on_game_header from an e8ad860 build), for comparison.
+
+--four runs cv_serve_game4 (firmware 1.24, a 4 MB MegaCart streamed from the
+PSRAM: ../cvplay/gstream.h), whose selects are $FF00+n, n = A0-A7: 256
+tables, and the game's own reads below $FF00.
+
+--fuji runs cv_serve_fuji (ColecoVision 1.2.0, a FujiNet client:
+../cvplay/fujinet.h) on an image of --pages APPBANK pages (4: 56K) against
+a client's bus traffic: register pairs and TX bytes as close as 3 us apart
+(and two at once, a pop from the hotspots: 0.84 us), APPBANK selects with
+code and data in the page after, the status polled in tight loops, the
+reply copied out with ldir (into the A15 shadow at $7D00-$7FFF too), RAM
+variables and a stack in the shadow, in a,(n) with A = $FD-$FF, and every
+opcode fetch's refresh at I = $FD-$FF (the pins show it while nCART is
+still low). Every hotspot read ($FD00-$FFFF, nCART low) must be in the
+ring once, in order, taken within its read; nothing else may be; and every
+read must have the right byte, the page selected from the next read on.
 
 Bus models (--model; nominal unless one is named):
   nominal   Z80A data-sheet timing through the console's decoder: nCART
@@ -45,6 +61,12 @@ NCART = 0x8000
 SIO_IN, SIO_OUT, TIMER = 0xd0000004, 0xd0000010, 0x400b0028
 PAGES = 0x30000000
 RET = 0xfffffff0
+SEL = {'lo': 0xffc0, 'n': 64}              # the selects: $FFC0+n, 64 (--four: $FF00+n, 256; --fuji: the hotspots $FD00+)
+RESET_NS = [700]                           # RESET taken within this of the start address read (--reset-ns)
+
+
+def is_sel(a):                             # a cart address (15 or 16 bits) that is a select
+    return (a | 0x8000) >= SEL['lo']
 
 
 def set_mhz(mhz):
@@ -82,6 +104,30 @@ class Cart:
 
     def byte(self, bank, a):               # what the console should read at cart address a (15 bits)
         return self.rom[self.nbanks - 1][a] if a < 0x4000 else self.rom[bank][a - 0x4000]
+
+
+class FujiCart:
+    """A FujiNet client's image as fujinet.h lays it out: each 4K its own pool page,
+    a table for each APPBANK page (fn_tables)."""
+    def __init__(self, np, rng):
+        self.np = np
+        self.img = bytes(rng.randrange(256) for _ in range(0x8000 + (np - 1) * 0x2000))
+        self.mem = {p: bytearray(4096) for p in range(len(self.img) // 0x1000)}
+        for k in range(np):
+            for a in range(0x8000):
+                r = raw(a)
+                t, i = r >> 7 & 31, (r & 0x7f) | (r >> 5 & 0x380)
+                self.mem[self.page(k, t)][(t >> 2 & 3) * 1024 + i] = self.byte(k, a)
+
+    def page(self, k, t):
+        q = (t & 1) << 1 | (t >> 4 & 1)
+        return q if not t & 2 else 4 + q if q >= 2 or k == 0 else 8 + 2 * (k - 1) + q
+
+    def tab_entry(self, k, t):
+        return PAGES + self.page(k, t) * 4096 + (t >> 2 & 3) * 1024
+
+    def byte(self, k, a):                  # cart address a (15 bits), APPBANK page k
+        return self.img[0x6000 + k * 0x2000 + (a - 0x4000)] if k and 0x4000 <= a < 0x6000 else self.img[a]
 
 
 # ---- the bus ----------------------------------------------------------------
@@ -136,7 +182,7 @@ class Bus:
             self.last_rise = rise
             self._ncart(fall, rise)
             if sample is not None: self.checks.append((sample, setup, a & 0x7fff, kind))
-            if (a & 0x7fc0) == 0x7fc0: self.selects.append((fall, rise, a & 63))
+            if is_sel(a): self.selects.append((fall, rise, a & (SEL['n'] - 1)))
         if kind == 'm1':
             self._addr(t0 + 3 * T, refresh & 0x7fff)
         self.t = t0 + length
@@ -215,9 +261,10 @@ class CPU:
 
     def wr(self, a, v, size=4):
         if a >= 0x40000000 and a < 0xe0000000: self.mmio_w(a, v); return
-        if size == 1:
+        if size in (1, 2):
+            m = 0xff if size == 1 else 0xffff
             w = self.ram.get(a & ~3, 0); s = 8 * (a & 3)
-            self.ram[a & ~3] = (w & ~(0xff << s)) | (v & 0xff) << s
+            self.ram[a & ~3] = (w & ~(m << s)) | (v & m) << s
         else: self.ram[a] = v & 0xffffffff
 
     def reg(self, s):
@@ -290,9 +337,9 @@ class CPU:
             else: v = self.rd(a, 1 if base == 'ldrb' else 4)
             if rt == 15: nxt = v & ~1; cyc = 3
             else: r[rt] = v; cyc = 2
-        elif base in ('str', 'strb'):
+        elif base in ('str', 'strb', 'strh'):
             a = mem_addr(', '.join(parts[1:]))
-            self.wr(a, r[self.reg(parts[0])], 1 if base == 'strb' else 4); cyc = 2
+            self.wr(a, r[self.reg(parts[0])], {'strb': 1, 'strh': 2}.get(base, 4)); cyc = 2
         elif base == 'strd':
             a = mem_addr(', '.join(parts[2:]))
             self.wr(a, r[self.reg(parts[0])]); self.wr(a + 4, r[self.reg(parts[1])]); cyc = 3
@@ -379,6 +426,8 @@ def program(bus, cart, rng, nops, ramcopy=True, selects=True):
         bus.cycle('m1', a, R[0])
     pc = 0x8100
     bank = 0
+    lo, ns = SEL['lo'], SEL['n']           # (--four: $FF00, 256)
+    four = ns == 256
     expect = []                            # (index into bus.checks from which this bank holds)
     banks_at = []
     def mark(): banks_at.append((len(bus.checks), bank))
@@ -388,37 +437,38 @@ def program(bus, cart, rng, nops, ramcopy=True, selects=True):
         if not selects and k < 0.39: k = 0.5          # a plain ROM: $FFC0-$FFFF is data like the rest
         pc = 0x8000 + rng.randrange(0x3ff0)
         if k < 0.18:                       # ld a,(hl) at HL=$FFC0+n, then ret
-            n = rng.randrange(64)
-            m1(pc); bus.cycle('rd', 0xffc0 + n)
+            n = rng.randrange(ns)
+            m1(pc); bus.cycle('rd', lo + n)
             bank = n % cart.nbanks; mark()
             m1(pc + 1); bus.cycle('rd', 0x03f0); bus.cycle('rd', 0x03f1)
         elif k < 0.28:                     # ld a,($FFC0+n)
-            n = rng.randrange(64)
-            m1(pc); bus.cycle('rd', pc + 1); bus.cycle('rd', pc + 2); bus.cycle('rd', 0xffc0 + n)
+            n = rng.randrange(ns)
+            m1(pc); bus.cycle('rd', pc + 1); bus.cycle('rd', pc + 2); bus.cycle('rd', lo + n)
             bank = n % cart.nbanks; mark()
         elif k < 0.34:                     # the same from RAM (SGM): only the select touches the cart
-            n = rng.randrange(64)
+            n = rng.randrange(ns)
             ra = 0x5c00 + rng.randrange(0x100)
-            m1(ra); bus.cycle('rd', ra + 1); bus.cycle('rd', ra + 2); bus.cycle('rd', 0xffc0 + n)
+            m1(ra); bus.cycle('rd', ra + 1); bus.cycle('rd', ra + 2); bus.cycle('rd', lo + n)
             bank = n % cart.nbanks; mark()
             m1(ra + 3)
         elif k < 0.37:                     # pop hl at SP=$FFC0+n: two selects back to back, the second wins
-            n = rng.randrange(63)
-            m1(pc); bus.cycle('rd', 0xffc0 + n); bus.cycle('rd', 0xffc1 + n)
+            n = rng.randrange(ns - 1)
+            m1(pc); bus.cycle('rd', lo + n); bus.cycle('rd', lo + 1 + n)
             bank = (n + 1) % cart.nbanks; mark()
         elif k < 0.39:                     # ld ($FFC0+n),a: a write selects too
-            n = rng.randrange(64)
-            m1(pc); bus.cycle('rd', pc + 1); bus.cycle('rd', pc + 2); bus.cycle('wr', 0xffc0 + n)
+            n = rng.randrange(ns)
+            m1(pc); bus.cycle('rd', pc + 1); bus.cycle('rd', pc + 2); bus.cycle('wr', lo + n)
             bank = n % cart.nbanks; mark()
         elif k < 0.60:                     # ld a,(hl): data in the selected bank, often high in it
-            hl = rng.choice([0xc000 + rng.randrange(0x4000 if not selects else 0x3fc0), 0xff00 + rng.randrange(0xc0), 0xffb0 + rng.randrange(16),
-                             0xfe00 + rng.randrange(0x1c0)])
+            hl = rng.choice([0xc000 + rng.randrange(0x4000 if not selects else lo - 0xc000), 0xff00 + rng.randrange(0xc0), 0xffb0 + rng.randrange(16),
+                             0xfe00 + rng.randrange(0x1c0)] if not four else
+                            [0xc000 + rng.randrange(0x3f00), 0xfe00 + rng.randrange(0x100), 0xfef0 + rng.randrange(16)])
             m1(pc); bus.cycle('rd', hl)
         elif k < 0.70:                     # ldi from the bank to RAM (stack/RAM addresses of any kind)
-            hl = 0xc000 + rng.randrange(0x3fc0)
+            hl = 0xc000 + rng.randrange(lo - 0xc000)
             m1(pc); m1(pc + 1); bus.cycle('rd', hl); bus.cycle('wr', rng.choice([0x7fc0 + rng.randrange(64), 0x2000 + rng.randrange(0x6000)])); bus.idle(2)
         elif k < 0.78:                     # code in the bank, calling: stack at any address
-            a = 0xc000 + rng.randrange(0x3f00)
+            a = 0xc000 + rng.randrange(0x3f00 if not four else 0x3efd)
             m1(a); bus.cycle('rd', a + 1); bus.cycle('rd', a + 2); bus.idle(1)
             sp = rng.choice([0x03f0, 0x7ffe, 0x73fe])
             bus.cycle('wr', sp); bus.cycle('wr', sp - 1)
@@ -447,11 +497,90 @@ def program(bus, cart, rng, nops, ramcopy=True, selects=True):
     return banks_at
 
 
-def run(elf, old, model, seed, nops, quiet=False, reset_at_end=True, ramcopy=True, flat=False, title=False, busy=False, phantom=False, bounce=False):
+def program_fuji(bus, fc, rng, nops):
+    """A FujiNet client's bus cycles (fnstress.asm's and the real clients' shapes)."""
+    R = [0]
+    I = [0xfd]
+    def m1(a):
+        R[0] = (R[0] + 1) & 0x7f
+        bus.cycle('m1', a, I[0] << 8 | R[0])
+    page = 0
+    banks_at = []
+    def mark(): banks_at.append((len(bus.checks), page))
+    mark()
+    def code():                            # somewhere the client's code is: the fixed 16K, page 0's 8K, $E000-$F7FF
+        return rng.choice([0x8000 + rng.randrange(0x3ff0), 0xc000 + rng.randrange(0x1ff0), 0xe000 + rng.randrange(0x17f0)])
+    def hot(a):                            # ld a,(hl) at a hotspot
+        nonlocal page
+        m1(pc); bus.cycle('rd', a)
+        if 0xfd80 <= a < 0xfd90 and a - 0xfd80 < fc.np: page = a - 0xfd80
+        mark()
+    for _ in range(nops):
+        k = rng.random()
+        I[0] = rng.choice([0xfd, 0xfe, 0xff, 0x3f, 0x00])   # (a client may leave I anywhere)
+        pc = code()
+        if k < 0.10:                       # a register pair: ld a,($FD00+r) / ld a,($FE00+v), 13 T apart or fewer
+            r, v = rng.randrange(0x80), rng.randrange(256)
+            m1(pc); bus.cycle('rd', pc + 1); bus.cycle('rd', pc + 2); hot(0xfd00 + r)
+            if rng.random() < 0.5: m1(pc + 3); bus.cycle('rd', pc + 4); bus.cycle('rd', pc + 5); hot(0xfe00 + v)
+            else: m1(pc + 3); hot(0xfe00 + v)                # (inc h, then ld a,(hl): 11 T)
+        elif k < 0.25:                     # the TX stream: ld l,(ix+d) ; ld a,(hl) at H = $FF, a run of them
+            for i in range(rng.randrange(1, 24)):
+                m1(pc); m1(pc + 1); bus.cycle('rd', pc + 2); bus.idle(5)
+                bus.cycle('rd', 0x7000 + rng.randrange(0x300))   # (the byte, from RAM)
+                hot(0xff00 + rng.randrange(256))
+                if rng.random() < 0.3: m1(pc + 4); bus.idle(1)   # (inc ix)
+        elif k < 0.27:                     # pop hl at SP = a hotspot: two at once, 0.84 us apart
+            sp = 0xff00 + rng.randrange(255)
+            m1(pc); hot(sp); hot(sp + 1)
+        elif k < 0.33:                     # APPBANK: ld a,($FD80+n), then code and data in the page
+            n = rng.randrange(fc.np + 2)   # (past the pages now and then: no switch)
+            m1(pc); bus.cycle('rd', pc + 1); bus.cycle('rd', pc + 2); hot(0xfd80 + n)
+            for i in range(rng.randrange(1, 8)):
+                a = 0xc000 + rng.randrange(0x1ff0)
+                if rng.random() < 0.5: m1(a); bus.cycle('rd', a + 1)
+                else: m1(0x8000 + rng.randrange(0x3ff0)); bus.cycle('rd', a)
+        elif k < 0.43:                     # the status polled: ld a,($FC00+i) ; cp b ; jr nz, a tight loop
+            i = rng.choice([0, 0, 0, 1, 2, 3, 4, 5, 9, 10, 11])
+            for j in range(rng.randrange(1, 12)):
+                m1(pc); bus.cycle('rd', pc + 1); bus.cycle('rd', pc + 2); bus.cycle('rd', 0xfc00 + i)
+                m1(pc + 3); m1(pc + 4); bus.cycle('rd', pc + 5); bus.idle(5)
+        elif k < 0.53:                     # the reply copied out: ldir from $F800+, to RAM or the shadow
+            src = 0xf800 + rng.randrange(0x3f0)
+            dst = rng.choice([0x7000 + rng.randrange(0x200), 0x7d00 + rng.randrange(0x2f0)])
+            for i in range(rng.randrange(1, 16)):
+                m1(pc); m1(pc + 1); bus.cycle('rd', src + i); bus.cycle('wr', dst + i); bus.idle(7)
+        elif k < 0.63:                     # variables in the shadow: ld a,($7Dxx) / ld ($7Exx),a from cart code
+            v = 0x7d00 + rng.randrange(0x300)
+            m1(pc); bus.cycle('rd', pc + 1); bus.cycle('rd', pc + 2); bus.cycle(rng.choice(['rd', 'wr']), v)
+        elif k < 0.70:                     # call/ret with the stack in the shadow ($7FFx)
+            sp = rng.choice([0x7ffe, 0x7ff0, 0x7d40])
+            m1(pc); bus.cycle('rd', pc + 1); bus.cycle('rd', pc + 2); bus.idle(1)
+            bus.cycle('wr', sp - 1); bus.cycle('wr', sp - 2)
+            m1(code()); m1(code()); bus.cycle('rd', sp - 2); bus.cycle('rd', sp - 1)
+        elif k < 0.75:                     # in a,(n) / out (n),a with A = $FD-$FF
+            m1(pc); bus.cycle('rd', pc + 1); bus.cycle('io', rng.choice([0xfd, 0xfe, 0xff]) << 8 | rng.choice([0xfc, 0xbe, 0xbf, 0xff, 0x52]))
+        elif k < 0.80:                     # the NMI: the stack, the BIOS's vector, a handler in RAM that reads the status
+            m1(pc); bus.cycle('wr', 0x7ffd); bus.cycle('wr', 0x7ffc)
+            for a in (0x0066, 0x0067, 0x0068): m1(a)
+            for i in range(6): m1(0x7100 + i)
+            m1(0x7106); bus.cycle('rd', 0x7107); bus.cycle('rd', 0x7108); bus.cycle('rd', 0xfc00)
+            m1(0x7109); bus.cycle('rd', 0x7ffc); bus.cycle('rd', 0x7ffd)
+        elif k < 0.95:                     # code and data in the image, all of it below $F800
+            m1(pc); bus.cycle('rd', rng.choice([0x8000 + rng.randrange(0x7800), 0xc000 + rng.randrange(0x2000)]))
+        else:                              # RAM only for a while (at I = $FD: the refresh never selects)
+            ra = 0x7000 + rng.randrange(0xff0)
+            for i in range(6): m1(ra + i)
+    return banks_at
+
+
+def run(elf, old, model, seed, nops, quiet=False, reset_at_end=True, ramcopy=True, flat=False, title=False, busy=False, phantom=False, bounce=False,
+        four=False, fuji=0):
+    SEL['lo'], SEL['n'] = (0xfd00, 0x8000) if fuji else (0xff00, 256) if four else (0xffc0, 64)
     rng = random.Random(seed)
-    cart = Cart(8, rng)
+    cart = FujiCart(fuji, rng) if fuji else Cart(8, rng)
     bus = Bus(model, rng)
-    banks_at = program(bus, cart, rng, nops, ramcopy, not flat)
+    banks_at = program_fuji(bus, cart, rng, nops) if fuji else program(bus, cart, rng, nops, ramcopy, not flat)
     if flat: bus.selects = []
     t_end_game = bus.t
     if reset_at_end:                       # RESET: the BIOS (3aa93ef3) from $0000, as MAME times it
@@ -483,7 +612,8 @@ def run(elf, old, model, seed, nops, quiet=False, reset_at_end=True, ramcopy=Tru
             bus.idle(20)
     bus.finish()
 
-    funcs = ['serve_game', 'on_game_select', 'on_game_header'] if old else ['cv_serve_flat' if flat else 'cv_serve_game']
+    funcs = ['serve_game', 'on_game_select', 'on_game_header'] if old else ['cv_serve_flat' if flat else 'cv_serve_game4' if four else
+                                                                             'cv_serve_fuji' if fuji else 'cv_serve_game']
     if not old: funcs.append(funcs[0] + '_hdr')        # (absent before the loops were split: load() skips it)
     if flat:                               # one 32K image, indexed by the pins: the fixed bank and bank 0
         img = bytearray(0x8000)
@@ -523,16 +653,27 @@ def run(elf, old, model, seed, nops, quiet=False, reset_at_end=True, ramcopy=Tru
         cpu.ram[cpu.sym['gc'][0]] = GC
         sel_addr = cpu.sym['game_selects'][0]
         entry = cpu.sym['serve_game'][0] & ~1
+    elif fuji:                             # a table for each page; the ring; the count
+        RING = 0x20140000
+        for n in range(fuji):
+            for t in range(32): cpu.ram[TABS + 128 * n + 4 * t] = cart.tab_entry(n, t)
+        cpu.ram[S] = cpu.ram[S + 4] = TABS
+        cpu.ram[S + 44] = 0x20130000
+        cpu.ram[S + 272], cpu.ram[S + 276], cpu.ram[S + 280] = RING, 0, fuji
+        cpu.r[0] = S
+        sel_addr = S + 276
+        entry = cpu.sym[funcs[0]][0] & ~1
     else:
-        for n in range(64):
+        for n in range(SEL['n']):
             for t in range(32): cpu.ram[TABS + 128 * n + 4 * t] = cart.tab_entry(n, t)
         cpu.ram[S] = PAGES if flat else TABS
         cpu.ram[S + 44] = 0x20130000        # the loader's image (zeros)
         cpu.r[0] = S
         sel_addr = S + 8
-        entry = cpu.sym['cv_serve_flat' if flat else 'cv_serve_game'][0] & ~1
+        entry = cpu.sym[funcs[0]][0] & ~1
     cpu.r[13], cpu.r[14], cpu.r[15] = 0x20200000, RET | 1, entry
     last_sel = 0
+    ring = []
     returned = None
     top = min(a for a, c in cpu.code.items() if c[0] == 'ldr' and c[1] == 'r0, [r6, #4]') if not old else None   # the main loop's
     seen = None                            # (a quiet bus is skipped a whole number of the main loop's turns at a time)
@@ -552,6 +693,9 @@ def run(elf, old, model, seed, nops, quiet=False, reset_at_end=True, ramcopy=Tru
             if s != last_sel:
                 last_sel = s
                 takes.append(cpu.t)
+                if fuji:                   # (the entry put in before the count: read as core 0 would)
+                    i = (s - 1) & 2047
+                    ring.append(cpu.ram.get((RING + 2 * i) & ~3, 0) >> (16 * (i & 1)) & 0xffff)
     except Stop:
         returned = cpu.t
 
@@ -565,7 +709,7 @@ def run(elf, old, model, seed, nops, quiet=False, reset_at_end=True, ramcopy=Tru
     for i, (ts, setup, a, kind) in enumerate(bus.checks):
         if (reset_at_end and ts > t_end_game) or ts > t_limit: break
         while bi + 1 < len(banks_at) and banks_at[bi + 1][0] <= i: bi += 1
-        if (a & 0x7fc0) == 0x7fc0 and not flat: continue   # a select's own byte: either bank will do
+        if is_sel(a) and not flat and not fuji: continue   # a select's own byte: either bank will do (a hotspot's is the same in all pages)
         want = cart.byte(banks_at[bi][1], a)
         need = ts - setup - HCT245
         j = bisect.bisect_right(ot, ts - HCT245) - 1   # the last output before the sample
@@ -585,18 +729,32 @@ def run(elf, old, model, seed, nops, quiet=False, reset_at_end=True, ramcopy=Tru
         if ti < len(takes) and takes[ti] <= rise + LATE: ti += 1
         else: missed += 1
     extra += sum(1 for t in takes[ti:] if t < t_limit)
-    ok = not bad and not missed and not extra
+    ring_bad = 0
+    if fuji:                               # the ring: each hotspot's address, in order
+        got = []
+        for w in ring:
+            assert not w & NCART
+            got.append(0x8000 | sum(1 << ADDR_GPIO[g] for g in range(15) if w >> g & 1))
+        want = [0x8000 | n for fall, rise, n in bus.selects if rise + LATE <= t_limit]
+        ring_bad = sum(1 for x, y in zip(got, want) if x != y) + abs(len(got[:len(want)]) - len(want))
+        extra += max(0, len([1 for t in takes if t < t_limit]) - len(want)) if not extra else 0
+        if ring_bad and not quiet:
+            i = next((j for j, (x, y) in enumerate(zip(got, want)) if x != y), min(len(got), len(want)))
+            print('      the ring differs at entry %d: %s, the console read %s' % (i, ['$%04X' % x for x in got[i:i + 4]], ['$%04X' % x for x in want[i:i + 4]]))
+    ok = not bad and not missed and not extra and not ring_bad
     if reset_at_end:
         cause = cpu.ram.get(S + 60, 0)
         if busy or phantom: ok = ok and returned is None
-        else: ok = ok and returned is not None and t_done < returned < t_done + (11000 if title else 700) and cause == (2 if title else 1)
+        else: ok = ok and returned is not None and t_done < returned < t_done + (11000 if title else RESET_NS[0]) and cause == (2 if title else 1)
     if not quiet or not ok:
-        print('  %-7s %s seed %-3d: %d cart reads, %d selects | missed %d, false %d | wrong bytes %d | margin: opcode %4.0f ns, data %4.0f ns%s'
-              % (model, 'old' if old else 'flat' if flat else 'new', seed, len(bus.checks), len(bus.selects), missed, extra, len(bad),
+        print('  %-7s %s seed %-3d: %d cart reads, %d %s | missed %d, false %d | wrong bytes %d | margin: opcode %4.0f ns, data %4.0f ns%s'
+              % (model, 'old' if old else 'flat' if flat else 'four' if four else 'fuji' if fuji else 'new', seed, len(bus.checks), len(bus.selects),
+                 'hotspot reads' if fuji else 'selects', missed, extra, len(bad),
                  worst['m1'], worst['rd'],
                  '' if not reset_at_end else ' | RESET %s' % ('not taken' if returned is None else
                     'taken %.1f us after the $8000 read%s' % ((returned - t_reset) / 1000,
-                                                              '' if returned > t_reset else ' (BEFORE it: a false RESET)'))
+                                                              ' (BEFORE it: a false RESET)' if returned <= t_reset else
+                                                              ' (%.0f ns into the start address read)' % (returned - t_done)))
                     + ('' if old else '; candidates %d, a read followed %d, busy before the second read %d, no $8001 %d'
                        % (cpu.ram.get(S + 56, 0), cpu.ram.get(S + 64, 0), cpu.ram.get(S + 68, 0), cpu.ram.get(S + 40, 0)))))
         for ts, a, kind, m in bad[:int(__import__("os").environ.get("NBAD", "4"))]:
@@ -616,6 +774,10 @@ if __name__ == '__main__':
     ap.add_argument('--ops', type=int, default=1500)
     ap.add_argument('--quiet', action='store_true')
     ap.add_argument('--flat', action='store_true', help='the plain ROM loop (cv_serve_flat)')
+    ap.add_argument('--four', action='store_true', help='the 4 MB MegaCart loop (cv_serve_game4): $FF00+n selects')
+    ap.add_argument('--fuji', action='store_true', help='the FujiNet client loop (cv_serve_fuji): hotspots into the ring, APPBANK')
+    ap.add_argument('--pages', type=int, default=4, help='--fuji: APPBANK pages (1-13; 4 is 56K)')
+    ap.add_argument('--reset-ns', type=int, default=700, help="RESET taken within this many ns of the start address read's start (700)")
     ap.add_argument('--bounce', action='store_true', help="inputs may read wrong for 30 ns from each change of the cart's byte")
     ap.add_argument('--title', action='store_true', help='end with the BIOS title path (AA 55): RESET at its second header read')
     ap.add_argument('--busy', action='store_true', help='...with a game reading the cart all the while: no RESET')
@@ -624,6 +786,7 @@ if __name__ == '__main__':
     ap.add_argument('--mhz', type=float, default=150, help='the system clock the loop runs at (150)')
     a = ap.parse_args()
     set_mhz(a.mhz)
+    RESET_NS[0] = a.reset_ns
     models = ['nominal'] if a.model == 'all' else [a.model]   # (early, slow, late: by name; not what the console shows)
     fails = 0
     for m in models:
@@ -632,11 +795,12 @@ if __name__ == '__main__':
         seeds = [a.seed] if a.seed is not None else range(a.seeds)
         for s in seeds:
             ok, bad, missed, extra, worst = run(a.elf, a.old, m, s, a.ops, a.quiet, ramcopy=not a.no_ramcopy, flat=a.flat,
-                                                title=a.title or a.busy or a.phantom, busy=a.busy, phantom=a.phantom, bounce=a.bounce)
+                                                title=a.title or a.busy or a.phantom, busy=a.busy, phantom=a.phantom, bounce=a.bounce,
+                                                four=a.four, fuji=a.pages if a.fuji else 0)
             fails += not ok
             tot[0] += bad; tot[1] += missed; tot[2] += extra
             for k in w: w[k] = min(w[k], worst[k])
         print('%-7s %s: wrong bytes %d, selects missed %d, false %d; smallest margin: opcode %.0f ns, data %.0f ns'
-              % (m, 'old' if a.old else 'plain' if a.flat else 'new', tot[0], tot[1], tot[2], w['m1'], w['rd']))
+              % (m, 'old' if a.old else 'plain' if a.flat else 'four' if a.four else 'fuji' if a.fuji else 'new', tot[0], tot[1], tot[2], w['m1'], w['rd']))
     print('cvserve_sim: %s' % ('ok' if not fails else '%d run(s) FAILED' % fails))
     sys.exit(1 if fails and not a.old else 0)
