@@ -284,8 +284,27 @@ for (;;) {
   bootloader, for an update), and `cvnet_adapter_features()`, whose
   `CVNET_FEAT_NO_RADIO` says the Pico is a Pico 2 without Wi-Fi. From
   Parrot Wi-Fi 0.2.1, `CVNET_FEAT_FUJI` and `CVNET_FEAT_TNFS` add
-  FujiNet's network device and TNFS files ("FujiNet" below). A request
-  the adapter has no feature bit for ends with `CVNET_E_OLD` at once.
+  FujiNet's network device and TNFS files ("FujiNet" below), and from
+  0.2.2 `CVNET_FEAT_TNFS_DIR` adds TNFS folder listings. A request the
+  adapter has no feature bit for ends with `CVNET_E_OLD` at once.
+- From Parrot Wi-Fi 0.2.2, `CVNET_FEAT_WIFI_INFO` adds `cvnet_wifi_info()`:
+  the adapter's address, netmask, gateway, DNS servers, its MAC and the
+  access point's BSSID. Its `known` is false while the adapter is
+  joining, offline or has no network ("not known yet"), and the
+  network's fields are then 0. The MAC is there in every state.
+- `CVNET_FEAT_POWER` adds `cvnet_power_save(false)`, which turns the
+  radio's power save off. On (the default), a round trip on the network
+  takes 20 to 150 ms. Off, it is lower and steadier, for a networked game,
+  and the Pico draws more current. It stays off until
+  `cvnet_power_save(true)`, or until the plugin ends: the next plugin
+  starts with it on.
+
+```c
+static cvnet_wifi_info_t wi;                    // stays until the request ends
+cvnet_wifi_info(&wi);                           // a request: cvnet_job() ends 0
+// wi.known: wi.ip, wi.gateway, wi.dns (else "not known yet"), and wi.mac, wi.power_save
+cvnet_power_save(false);                        // a request: power save off
+```
 
 ### A Pico's firmware from the cart: `PICO_UF2`
 
@@ -345,6 +364,7 @@ without the bit, the call answers `CVNET_E_OLD`.
 | Bit | What it gives |
 |---|---|
 | `CVNET_FEAT_TNFS` (bit 9) | `tnfs://host[:port]/path` URLs in `cvnet_get()`, `cvnet_get_file()` and `cvnet_stat()` |
+| `CVNET_FEAT_TNFS_DIR` (bit 10, Parrot Wi-Fi 0.2.2) | TNFS folders: `cvnet_dir_open()`, `cvnet_dir_read()`, `cvnet_dir_next()`, `cvnet_dir_end()`, `cvnet_dir_close()` |
 | `CVNET_FEAT_FUJI` (bit 8) | the network units: `cvnet_fuji()`, `cvnet_fuji_answer()`, `cvnet_fuji_cancel()`, `cvnet_fuji_reset()`, `cvnet_fuji_events()` |
 
 The network itself must be up too: `cvnet_wifi()` says `CVNET_WIFI_ONLINE`.
@@ -378,6 +398,42 @@ cvnet_get_file("tnfs://apps.irata.online/fujiblast/coleco/fujiblst.col",
 - The adapter retries a TNFS request 6 times, up to 3 s apart, and then
   ends it.
 
+**Folders on a TNFS server** (`CVNET_FEAT_TNFS_DIR`). A listing is
+opened, read a buffer at a time, and closed. Each read is a request.
+
+```c
+static uint8_t buf[CVNET_DIR_BUF_MAX];          // stays while its entries are read
+cvnet_dir_open("tnfs://apps.irata.online/fujiblast");   // ... cvnet_job() == 0
+cvnet_dir_t d;
+cvnet_dir_opened(&d);                           // d.count (or CVNET_DIR_COUNT_UNKNOWN), d.extended
+do {
+    cvnet_dir_read(buf, sizeof buf, 0);         // ... cvnet_job() == 0
+    cvnet_dirent_t e;
+    while (cvnet_dir_next(&e)) ...              // e.name, e.size, e.modified, e.flags & CVNET_DIR_FOLDER
+} while (!cvnet_dir_end());
+cvnet_dir_close();
+```
+
+- One listing at a time. A new `cvnet_dir_open()` closes the old one.
+  The adapter closes it too after 5 minutes with no read, and when the
+  plugin ends.
+- `cvnet_dir_read()`'s buffer is `CVNET_DIR_BUF_MIN` (269) to
+  `CVNET_DIR_BUF_MAX` (1020) bytes, and `want` caps the entries (0: as
+  many as fit). An entry takes 10 bytes and its name. A read that has
+  waited half a second answers with what it has, so a slow server still
+  fills the screen a few names at a time.
+- A server with the TNFS extended listing (`d.extended`) gives the
+  folders first, then the files, by name, and `d.count` is its count.
+  An older server gives its own order, takes two round trips an entry
+  (about 3 seconds for 30 entries on a server 50 ms away), and the count
+  isn't known.
+- Names that start with a dot are left out. A name is up to 255 bytes.
+  `CVNET_DIR_UNKNOWN` in `e.flags` means the adapter couldn't tell
+  whether it is a folder (size and time are then 0).
+- If the server says no, the request ends with `CVNET_E_ADAPTER`, `why`
+  `CVNET_GET_TNFS` and `http` the server's TNFS error (2: not there, 12:
+  not a folder). A read with no folder open gets TNFS error 6.
+
 **App keys** (`cvappkey.h`). A key is a file, `/FujiNet/Settings/CCCCAAKK.key`
 (creator, app and key in lower-case hex), holding the key's bytes and
 nothing else, 64 at most. A key that isn't there reads as no bytes, as on
@@ -392,7 +448,9 @@ cvak_write(&fs, sec, 1, 1, 16, (const uint8_t *)url, strlen(url));   // FS_OK or
 ```
 
 - The keys every FujiNet lobby shares are creator 1, app 1. Key 0 is the
-  player's name (2-8 characters, A-Z and 0-9). Key N is the server URL of
+  player's name: 2 to 8 characters, A-Z and 0-9, as FujiNet's lobby
+  READMEs give it (Atari 2600, Arcadia, Odyssey 2). Write a name a lobby
+  takes. Key N is the server URL of
   the room picked for the game of type N, for example
   `tcp://fujinet.online:9910/?table=blast1` for FujiBlast (16). M.U.L.E.
   is 17 and FujiBarrage 19.
@@ -439,7 +497,11 @@ for (;;) cvk_task(time_us_32());                // as always: it goes once the c
 | `/FujiNet/ColecoVision` | ColecoVision FujiNet games (`.col`, `.rom`), as a lobby saves them. The menu lists them as ColecoVision games. A file with `FUJI` at offset `$7CFC` (32K, or 32K plus 1 to 12 APPBANK pages of 8K) plays in FujiNet mode. |
 
 Another system's plugin keeps its FujiNet files in a folder of its own in
-`/FujiNet`, named for the system.
+`/FujiNet`, named for the system, such as `/FujiNet/Atari 800`.
+
+A FujiNet plugin writes only in `/FujiNet` (`Settings`, `ColecoVision`
+and its system's folder) and in its own home folder (`HOME`), and
+nowhere else on the card.
 
 **Being a FujiNet in an emulator** (`CVNET_FEAT_FUJI`). Pass each of the
 emulated machine's transactions with units `$71`-`$78` to the adapter as

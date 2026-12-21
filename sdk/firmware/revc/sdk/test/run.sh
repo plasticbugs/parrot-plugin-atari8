@@ -15,11 +15,13 @@
 #      stopped or too big, a replug, garbage between frames (the card's side
 #      is tried in the kit's models, with the adapter's own model); protocol
 #      2: features, setup's start, events and stop, BOOTSEL, FujiNet
-#      transactions, FUJI RESET and its events, TNFS; built twice, the
-#      second with CVNET_EXT_MEM (the buffers in memory given)
+#      transactions, FUJI RESET and its events, TNFS, TNFS folders, the
+#      Wi-Fi details and power save; built twice, the second with
+#      CVNET_EXT_MEM (the buffers in memory given), and cvnet.c compiled
+#      once more with CVNET_CARD, as a plugin with NET and CARD has it
 #   5. cvlaunch_test: the launch and return blocks (cvlaunch.h), and a return
 #      that asks the menu to start a game (api 3), as menus of each age read it,
-#      and as the kernels leave it (cvl_leave)
+#      and as the kernels leave it (cvl_leave); and cvlaunch.h in a C++ file
 #   6. cvappkey_test: FujiNet app keys on FAT16, FAT32 and exFAT images
 #      (macOS: hdiutil, fsck_msdos, fsck_exfat); elsewhere, or with
 #      NO_HDIUTIL=1, FAT16 and FAT32 with dosfstools and mtools
@@ -61,9 +63,17 @@ cc -O1 -std=c11 -Wall -Wextra -Wno-missing-field-initializers -fsanitize=address
 cc -O1 -std=c11 -Wall -Wextra -Wno-missing-field-initializers -fsanitize=address,undefined -fno-sanitize-recover=all \
     -I. -Itest/stub -DCVNET_EXT_MEM=1 test/cvnet_test.c cvnet.c -o "$out/cvnet_test_ext"
 "$out/cvnet_test_ext"
+# (and cvnet.c as a plugin with NET and CARD builds it, cvnet_get_file()
+# and all: it must compile, with no warnings)
+cc -std=c11 -Wall -Wextra -Werror -Wno-missing-field-initializers -fsyntax-only -I. -Itest/stub -I../sdplayer \
+    -DCVNET_CARD=1 -DCVNET_EXT_MEM=1 cvnet.c
+echo "cvnet.c with CVNET_CARD: builds"
 cc -O1 -std=c11 -Wall -Wextra -Wno-missing-field-initializers -fsanitize=address,undefined -fno-sanitize-recover=all \
     -I. test/cvlaunch_test.c -o "$out/cvlaunch_test"
 "$out/cvlaunch_test"
+# (cvlaunch.h in a C++ file too: GCC's C++ has no _Static_assert)
+printf '#include "cvlaunch.h"\n' | c++ -std=c++17 -Wall -Wextra -Werror -fsyntax-only -I. -x c++ -
+echo "cvlaunch.h in C++: builds"
 # 6. cvappkey_test: FujiNet app keys on the card (cvappkey.h) through fsro,
 #    on FAT16, FAT32 and exFAT images made by hdiutil (never the card), as
 #    the menu and plugins build fsro.c and with FSRO_WSCRATCH (ColecoVision

@@ -3,7 +3,8 @@
 // serial port (cvnet_pvt.h), one request at a time, a fetch's body to the
 // plugin or into a file on the card, with its SHA-256; from protocol 2,
 // setup from a phone, BOOTSEL, FujiNet's network device (FUJI, FUJI RESET
-// and its events) and TNFS, as HELLO's features say.
+// and its events) and TNFS, and from Parrot Wi-Fi 0.2.2 TNFS folders, the
+// Wi-Fi details and power save, as HELLO's features say.
 //
 // Portable C: the cart builds it with the port in cvusb_net.c and the
 // RP2350's SHA-256 block (CVNET_HW_SHA, pico_sha256); the kit's models
@@ -30,9 +31,11 @@
 
 enum { T_HELLO = 1, T_STATUS, T_SCAN, T_JOIN, T_FORGET, T_GET, T_ACK, T_CANCEL };
 enum { R_HELLO = 0x81, R_STATUS, R_SCAN, R_JOIN, R_FORGET, R_HEAD, R_DATA, R_END, R_EVENT = 0xC2, R_ERROR = 0xFF };
-// protocol 2 (PROTOCOL.md "Protocol 2", "Setup", "BOOTSEL", "FujiNet")
-enum { T_SETUP = 0x09, T_SETUP_STOP = 0x0A, T_BOOTSEL = 0x0B, T_FUJI = 0x10, T_FUJI_RESET, T_TNFS_GET, T_TNFS_STAT };
-enum { R_SETUP = 0x89, R_SETUP_STOP = 0x8A, R_BOOTSEL = 0x8B, R_FUJI = 0x90, R_FUJI_RESET, R_TNFS_STAT = 0x93,
+// protocol 2 (PROTOCOL.md "Protocol 2", "Setup", "BOOTSEL", "Wi-Fi details", "FujiNet", "TNFS folders")
+enum { T_SETUP = 0x09, T_SETUP_STOP = 0x0A, T_BOOTSEL = 0x0B, T_WIFI_INFO = 0x0C, T_POWER_SAVE = 0x0D,
+       T_FUJI = 0x10, T_FUJI_RESET, T_TNFS_GET, T_TNFS_STAT, T_TNFS_OPENDIR, T_TNFS_READDIR, T_TNFS_CLOSEDIR };
+enum { R_SETUP = 0x89, R_SETUP_STOP = 0x8A, R_BOOTSEL = 0x8B, R_WIFI_INFO = 0x8C, R_POWER_SAVE = 0x8D,
+       R_FUJI = 0x90, R_FUJI_RESET, R_TNFS_STAT = 0x93, R_TNFS_OPENDIR, R_TNFS_READDIR,
        R_SETUP_EVENT = 0xC3, R_FUJI_EVENT = 0xC8 };
 #define PROTOCOL    2                   // the newest cvnet.c speaks
 #define E_PAYLOAD   2                   // ERROR's bad payload
@@ -49,6 +52,7 @@ enum { R_SETUP = 0x89, R_SETUP_STOP = 0x8A, R_BOOTSEL = 0x8B, R_FUJI = 0x90, R_F
 #define GET_IDLE_MAX  45000000u         // a fetch with nothing coming (the adapter's own limit is 30 s)
 #define STAT_MAX      30000000u         // a TNFS STAT (the adapter's: 6 tries, up to 3 s apart)
 #define FUJI_MAX      30000000u         // a FujiNet transaction (the adapter's longest wait is 10 s)
+#define DIR_MAX       60000000u         // a TNFS folder's OPENDIR or READDIR (the adapter's: 6 tries, up to 3 s apart, a step)
 
 // ---- SHA-256 ------------------------------------------------------------------------------
 #if CVNET_HW_SHA
@@ -181,6 +185,13 @@ typedef struct {
     uint16_t fuji_max;
     uint8_t fuji_events;
     cvnet_stat_t stat;
+    // TNFS folders: the last OPENDIR, and the entries of the last READDIR in the plugin's buffer
+    cvnet_dir_t listing;
+    uint8_t *dir_buf;
+    uint16_t dir_size, dir_at;
+    uint8_t dir_left;
+    bool dir_end, dir_open;
+    cvnet_wifi_info_t *info;            // cvnet_wifi_info()'s, until its reply
     // the frame coming in: in_have bytes of it, from its SOF
     uint16_t in_have;
     uint8_t in[5 + PAYLOAD_MAX + 2];
@@ -452,6 +463,31 @@ static void setup_event(const uint8_t *p, int left) {
     }
 }
 
+// READDIR's entries (flags, size, modified, name as a string) into the
+// plugin's buffer, each name moved back a byte with a 0 after it (the same
+// length: the length byte goes)
+static bool dir_take(const uint8_t *p, uint16_t len, uint8_t count) {
+    if (!n.dir_buf || len > n.dir_size) return false;
+    uint16_t at = 0;
+    for (int i = 0; i < count; i++) {
+        if (at + 10u > len || at + 10u + p[at + 9] > len) return false;
+        at = (uint16_t)(at + 10u + p[at + 9]);
+    }
+    if (at != len) return false;
+    uint8_t *b = n.dir_buf;
+    at = 0;
+    for (int i = 0; i < count; i++) {
+        const uint8_t nl = p[at + 9];
+        memcpy(b + at, p + at, 9);
+        for (int k = 0; k < nl; k++) b[at + 9 + k] = p[at + 10 + k] ? p[at + 10 + k] : '?';
+        b[at + 9 + nl] = 0;
+        at = (uint16_t)(at + 10u + nl);
+    }
+    n.dir_at = 0;
+    n.dir_left = count;
+    return true;
+}
+
 static void got_frame(uint8_t type, uint8_t tag, const uint8_t *p, uint16_t len) {
     n.heard_at = now();
     n.asked_at = 0;
@@ -546,6 +582,43 @@ static void got_frame(uint8_t type, uint8_t tag, const uint8_t *p, uint16_t len)
         n.job.why = p[0];
         n.job.http = p[1];
         { finish(p[0] == CVNET_GET_OK ? CVNET_OK : CVNET_E_ADAPTER); return; }
+    case R_TNFS_OPENDIR:                        // result, TNFS error, flags, count
+        if (n.job.kind != CVNET_JOB_DIR_OPEN || len < 5) { finish(CVNET_E_ADAPTER); return; }
+        n.listing.result = p[0];
+        n.listing.tnfs_error = p[1];
+        n.listing.extended = (p[2] & 1) != 0;
+        n.listing.count = get16(p + 3);
+        n.job.why = p[0];
+        n.job.http = p[1];
+        n.dir_open = p[0] == CVNET_GET_OK;
+        { finish(p[0] == CVNET_GET_OK ? CVNET_OK : CVNET_E_ADAPTER); return; }
+    case R_TNFS_READDIR:                        // result, TNFS error, count, end, the entries
+        if (n.job.kind != CVNET_JOB_DIR_READ || len < 4) { finish(CVNET_E_ADAPTER); return; }
+        n.job.why = p[0];
+        n.job.http = p[1];
+        n.dir_end = true;
+        if (p[0] != CVNET_GET_OK) { finish(CVNET_E_ADAPTER); return; }
+        if (!dir_take(p + 4, (uint16_t)(len - 4), p[2])) { finish(CVNET_E_ADAPTER); return; }
+        n.dir_end = p[3] != 0;
+        { finish(CVNET_OK); return; }
+    case R_WIFI_INFO:                           // state, known, MAC, IP, netmask, gateway, DNS, DNS 2, BSSID, power save
+        if (n.job.kind != CVNET_JOB_WIFI_INFO || len < 35 || !n.info) { finish(CVNET_E_ADAPTER); return; }
+        n.info->state = p[0];
+        n.info->known = p[1] != 0;
+        memcpy(n.info->mac, p + 2, 6);
+        memcpy(n.info->ip, p + 8, 4);
+        memcpy(n.info->netmask, p + 12, 4);
+        memcpy(n.info->gateway, p + 16, 4);
+        memcpy(n.info->dns, p + 20, 4);
+        memcpy(n.info->dns2, p + 24, 4);
+        memcpy(n.info->bssid, p + 28, 6);
+        n.info->power_save = p[34] != 0;
+        n.info = NULL;
+        { finish(CVNET_OK); return; }
+    case R_POWER_SAVE:                          // result, power save now
+        if (n.job.kind != CVNET_JOB_POWER || len < 2) { finish(CVNET_E_ADAPTER); return; }
+        n.job.why = p[0];
+        { finish(p[0] == 0 ? CVNET_OK : p[0] == 1 ? CVNET_E_NO_RADIO : CVNET_E_ADAPTER); return; }
     case R_SETUP:
         if (n.job.kind != CVNET_JOB_SETUP || len < 1) { finish(CVNET_E_ADAPTER); return; }
         if (p[0] == 0) {
@@ -619,6 +692,9 @@ static void lost(void) {
     n.protocol = 0;
     n.features = 0;
     n.fuji_events = 0;
+    n.dir_left = 0;
+    n.dir_end = n.dir_open = false;
+    n.info = NULL;
     n.hello_v1 = false;
     memset(&n.setup, 0, sizeof n.setup);
     memset(&n.wifi, 0, sizeof n.wifi);
@@ -850,6 +926,91 @@ bool cvnet_stat_result(cvnet_stat_t *s) {
     return true;
 }
 
+// ---- TNFS folders ---------------------------------------------------------------------------
+static int dir_can(void) {
+    if (!cvnet_adapter()) return CVNET_E_NO_ADAPTER;
+    if (!(n.features & CVNET_FEAT_TNFS_DIR)) return CVNET_E_OLD;
+    return CVNET_OK;
+}
+
+int cvnet_dir_open(const char *url) {
+    const int c = dir_can();
+    if (c != CVNET_OK) return c;
+    if (n.tag) return CVNET_E_BUSY;
+    const size_t lu = url ? strlen(url) : 0;
+    if (!lu || lu > URL_MAX || !is_tnfs(url)) return CVNET_E_ARG;
+    uint8_t p[2 + URL_MAX];
+    p[0] = (uint8_t)lu;
+    p[1] = (uint8_t)(lu >> 8);
+    memcpy(p + 2, url, lu);
+    memset(&n.listing, 0, sizeof n.listing);
+    n.listing.count = CVNET_DIR_COUNT_UNKNOWN;
+    n.dir_left = 0;
+    n.dir_end = n.dir_open = false;
+    return start(CVNET_JOB_DIR_OPEN, T_TNFS_OPENDIR, p, (uint16_t)(2 + lu), DIR_MAX);
+}
+
+bool cvnet_dir_opened(cvnet_dir_t *d) {
+    *d = n.listing;
+    return n.dir_open;
+}
+
+int cvnet_dir_read(uint8_t *buf, uint16_t size, uint8_t want) {
+    const int c = dir_can();
+    if (c != CVNET_OK) return c;
+    if (n.tag) return CVNET_E_BUSY;
+    if (!buf || size < CVNET_DIR_BUF_MIN || size > CVNET_DIR_BUF_MAX) return CVNET_E_ARG;
+    const uint16_t room = (uint16_t)(size + 4);
+    const uint8_t p[3] = {want, (uint8_t)room, (uint8_t)(room >> 8)};
+    n.dir_buf = buf;
+    n.dir_size = size;
+    n.dir_left = 0;
+    return start(CVNET_JOB_DIR_READ, T_TNFS_READDIR, p, 3, DIR_MAX);
+}
+
+bool cvnet_dir_next(cvnet_dirent_t *e) {
+    if (!n.dir_left || !n.dir_buf) return false;
+    const uint8_t *b = n.dir_buf + n.dir_at;
+    e->flags = b[0];
+    e->size = get32(b + 1);
+    e->modified = get32(b + 5);
+    e->name = (const char *)b + 9;
+    n.dir_at = (uint16_t)(n.dir_at + 10u + strlen(e->name));
+    n.dir_left--;
+    return true;
+}
+
+bool cvnet_dir_end(void) { return n.dir_end; }
+
+int cvnet_dir_close(void) {
+    const int c = dir_can();
+    if (c != CVNET_OK) return c;
+    if (!send_now(T_TNFS_CLOSEDIR, new_tag(), NULL, 0)) return CVNET_E_BUSY;
+    if (n.tag && (n.job.kind == CVNET_JOB_DIR_OPEN || n.job.kind == CVNET_JOB_DIR_READ)) finish(CVNET_E_CANCELLED);
+    n.dir_left = 0;
+    n.dir_end = n.dir_open = false;
+    return CVNET_OK;
+}
+
+// ---- the Wi-Fi details and power save ---------------------------------------------------------
+int cvnet_wifi_info(cvnet_wifi_info_t *i) {
+    if (!cvnet_adapter()) return CVNET_E_NO_ADAPTER;
+    if (!(n.features & CVNET_FEAT_WIFI_INFO)) return CVNET_E_OLD;
+    if (!i) return CVNET_E_ARG;
+    if (n.tag) return CVNET_E_BUSY;
+    const int r = start(CVNET_JOB_WIFI_INFO, T_WIFI_INFO, NULL, 0, FORGET_MAX);
+    if (r == CVNET_BUSY) n.info = i;
+    return r;
+}
+
+int cvnet_power_save(bool on) {
+    if (!cvnet_adapter()) return CVNET_E_NO_ADAPTER;
+    if (n.features & CVNET_FEAT_NO_RADIO) return CVNET_E_NO_RADIO;
+    if (!(n.features & CVNET_FEAT_POWER)) return CVNET_E_OLD;
+    const uint8_t v = on ? 1 : 0;
+    return start(CVNET_JOB_POWER, T_POWER_SAVE, &v, 1, FORGET_MAX);
+}
+
 // ---- protocol 2 -------------------------------------------------------------------------
 int cvnet_adapter_protocol(void) { return cvnet_adapter() ? n.protocol : 0; }
 
@@ -945,7 +1106,13 @@ const char *cvnet_words(int result, const cvnet_job_t *j) {
     case CVNET_E_NO_RADIO: return "This Pico has no Wi-Fi. You need a Pico 2 W.";
     case CVNET_E_OLD: return "The Wi-Fi adapter needs an update for that.";
     case CVNET_E_ADAPTER:
-        if (j && (j->kind == CVNET_JOB_GET || j->kind == CVNET_JOB_FILE || j->kind == CVNET_JOB_STAT)) return get_words(j->why);
+        if (j && (j->kind == CVNET_JOB_GET || j->kind == CVNET_JOB_FILE || j->kind == CVNET_JOB_STAT ||
+                  j->kind == CVNET_JOB_DIR_OPEN || j->kind == CVNET_JOB_DIR_READ)) {
+            if (j->why == CVNET_GET_TNFS && j->http == 2) return "That isn't on the file server.";
+            if (j->why == CVNET_GET_TNFS && j->http == 12) return "That isn't a folder.";
+            return get_words(j->why);
+        }
+        if (j && j->kind == CVNET_JOB_POWER) return "The adapter's Wi-Fi chip said no.";
         if (j && j->kind == CVNET_JOB_JOIN) return why_words(j->why);
         if (j && j->kind == CVNET_JOB_SETUP) return "The adapter's setup network didn't start.";
         return "The Wi-Fi adapter said no.";

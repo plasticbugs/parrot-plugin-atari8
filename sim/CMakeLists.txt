@@ -18,7 +18,8 @@
 #                     its own build would (ASan stays on). A file already in
 #                     PLUGIN_DIR or PLUGIN_SOURCES can be named here too
 #   PLUGIN_INCLUDES   more include folders
-#   PLUGIN_DEFINES    more defines
+#   PLUGIN_DEFINES    more defines, for the plugin's files and the SDK's
+#                     alike (test/host/build.sh's --define does the same)
 #   SIM_SANITIZE      ASan and UBSan, for the plugin's own memory bugs (ON
 #                     where the compiler has them: Clang and GCC, not on
 #                     Windows)
@@ -265,6 +266,7 @@ add_library(sdkextra STATIC "${SDK}/sdk/swzip.c" "${SDK}/sdk/cvfont.c" "${SDK}/s
                             "${SDK}/midihello/vdp.c")
 target_include_directories(sdkextra PRIVATE ${sim_includes})
 target_compile_options(sdkextra PRIVATE ${common_options})
+target_compile_definitions(sdkextra PRIVATE ${plugin_features} ${PLUGIN_DEFINES})
 
 # ---- the simulator -----------------------------------------------------------------
 add_executable(parrotsim
@@ -281,8 +283,10 @@ endif()
 set_source_files_properties("${SDK}/sdk/cvscreen.c" PROPERTIES COMPILE_DEFINITIONS cvs_update=sdk_cvs_update)
 target_include_directories(parrotsim PRIVATE ${sim_includes})
 target_compile_options(parrotsim PRIVATE ${common_options})
+# (the plugin's defines too, for the SDK's files built here: fsro.c with
+# FSRO_WSCRATCH, as the plugin's CMakeLists.txt or --define gives it)
 target_compile_definitions(parrotsim PRIVATE SIM_PLUGIN_ID="${plugin_id}" SIM_PLUGIN_NAME="${plugin_name}" ${plugin_features}
-                                             ${free_ram})
+                                             ${free_ram} ${PLUGIN_DEFINES})
 # The simulator's own functions are sim_*, so a plugin's psg_init or
 # audio_write (an emulator core's) is its own. The SDK's vdp.c, which the
 # console's model runs the lists with, is renamed the same way in here: an

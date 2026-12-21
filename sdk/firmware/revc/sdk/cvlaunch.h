@@ -57,6 +57,13 @@
 #include <stdint.h>
 #include <string.h>
 
+// (a C++ file can include this too: static_assert is C++'s _Static_assert)
+#ifdef __cplusplus
+#define CVL_STATIC_ASSERT(c, why) static_assert(c, why)
+#else
+#define CVL_STATIC_ASSERT(c, why) _Static_assert(c, why)
+#endif
+
 #define CVL_ADDR    0x2007EC00u
 #define CVL_SIZE    0x400u
 #define CVL_LAUNCH  0x314C5643u            // "CVL1"
@@ -95,15 +102,15 @@ typedef struct {
     uint8_t pad;
     uint32_t crc;                          // CRC-32 of all before it
 } cvl_t;
-_Static_assert(sizeof(cvl_t) <= CVL_SIZE, "the block fits its 1K");
-_Static_assert(sizeof(cvl_t) == 624 && offsetof(cvl_t, path) == 68 && offsetof(cvl_t, note) == 580 &&
+CVL_STATIC_ASSERT(sizeof(cvl_t) <= CVL_SIZE, "the block fits its 1K");
+CVL_STATIC_ASSERT(sizeof(cvl_t) == 624 && offsetof(cvl_t, path) == 68 && offsetof(cvl_t, note) == 580 &&
                offsetof(cvl_t, flags) == 613 && offsetof(cvl_t, crc) == 616, "the block as every firmware and plugin has it");
 
 enum {                                     // cvl_t.ret
     CVL_R_BACK = 0,                        // back where the menu was (the note on its bottom line)
     CVL_R_START = 1,                       // start path's game with the cart's ColecoVision player, then back
 };
-_Static_assert(offsetof(cvl_t, crc) % 4 == 0, "the CRC is a word");
+CVL_STATIC_ASSERT(offsetof(cvl_t, crc) % 4 == 0, "the CRC is a word");
 
 // CVL_CRC: the CRC the functions below use. cvl_crc unless a file defines
 // its own before it includes this: sdk/cvneed.c's is one function built
@@ -151,9 +158,9 @@ typedef struct {
     char paths[CVN_PATHS];                 // n paths, "/MAME/dkong.zip", one after another, each with its 0
     uint32_t crc;                          // CRC-32 of all before it
 } cvn_t;
-_Static_assert(sizeof(cvl_t) <= CVN_OFF, "the launch block ends before the needs block");
-_Static_assert(CVN_OFF + sizeof(cvn_t) <= CVL_SIZE, "the needs block fits the 1K");
-_Static_assert(offsetof(cvn_t, crc) % 4 == 0, "the CRC is a word");
+CVL_STATIC_ASSERT(sizeof(cvl_t) <= CVN_OFF, "the launch block ends before the needs block");
+CVL_STATIC_ASSERT(CVN_OFF + sizeof(cvn_t) <= CVL_SIZE, "the needs block fits the 1K");
+CVL_STATIC_ASSERT(offsetof(cvn_t, crc) % 4 == 0, "the CRC is a word");
 
 static inline void cvn_seal(cvn_t *n) {
     n->size = sizeof *n;
@@ -187,8 +194,8 @@ typedef struct {
     uint32_t at;                           // the table's offset in flash (from its start) | its format << 24
     uint32_t crc;                          // its CRC-32, as its header has it
 } cvt_t;
-_Static_assert(CVN_OFF + sizeof(cvn_t) <= CVT_OFF, "the needs block ends before the pad table's place");
-_Static_assert(CVT_OFF + sizeof(cvt_t) == CVL_SIZE, "the pad table's place ends the 1K");
+CVL_STATIC_ASSERT(CVN_OFF + sizeof(cvn_t) <= CVT_OFF, "the needs block ends before the pad table's place");
+CVL_STATIC_ASSERT(CVT_OFF + sizeof(cvt_t) == CVL_SIZE, "the pad table's place ends the 1K");
 
 // the pad table's flash offset for the launch block b, or 0 (an older menu,
 // no table, a block that isn't one); *format and *crc what it says of it

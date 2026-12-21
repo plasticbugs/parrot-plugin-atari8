@@ -8,7 +8,7 @@
 # the one above it for src/) are the CVUSB_* switches of everything built
 # here: test/host/plugin.cmake reads them (so needs CMake), for the
 # simulator too, with the defines that change what a plugin does
-# (plugin.cmake's PLUGIN_SHARED_DEFINES: lib/dips's DIPS_NO_CREATE) wherever
+# (plugin.cmake's PLUGIN_SHARED_DEFINES: lib/dips's DIPS_NO_CREATE, fsro.c's FSRO_WSCRATCH) wherever
 # the CMakeLists.txt gives them. The SDK's optional parts (swzip.c, which a plugin adds to
 # its CMake sources, and cvfont.c and cvedit.c, which cvfont_use() and
 # cvedit_use() add) are linked in when the plugin calls them.

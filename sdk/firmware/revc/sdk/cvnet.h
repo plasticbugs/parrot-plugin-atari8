@@ -38,10 +38,12 @@
 //
 // Protocol 2 (Parrot Wi-Fi 0.2.0 and later) adds what HELLO's features
 // say the adapter has (cvnet_adapter_features()): setup from a phone and
-// the bootloader (0.2.0), and from 0.2.1 FujiNet's network device and TNFS
+// the bootloader (0.2.0), from 0.2.1 FujiNet's network device and TNFS
 // servers: cvnet_fuji() and the rest below, and tnfs:// URLs for
-// cvnet_get(), cvnet_get_file() and cvnet_stat(). An older adapter still
-// works for everything else; what it lacks ends with CVNET_E_OLD.
+// cvnet_get(), cvnet_get_file() and cvnet_stat(), and from 0.2.2 TNFS
+// folder listings (cvnet_dir_open()), the Wi-Fi details (cvnet_wifi_info())
+// and power save (cvnet_power_save()). An older adapter still works for
+// everything else: what it lacks ends with CVNET_E_OLD.
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>
@@ -200,6 +202,83 @@ typedef struct {
 int cvnet_stat(const char *url);
 bool cvnet_stat_result(cvnet_stat_t *s);
 
+// ---- TNFS folders (CVNET_FEAT_TNFS_DIR, Parrot Wi-Fi 0.2.2) -------------------------
+// A folder on a TNFS server, a few entries at a time:
+//
+//   cvnet_dir_open("tnfs://apps.irata.online/fujiblast");    a request: ends 0 when open
+//   cvnet_dir_read(buf, sizeof buf, 0);                      a request: the next entries into buf
+//   while (cvnet_dir_next(&e)) ...                           each of them, after it ended 0
+//   ... cvnet_dir_read() again until cvnet_dir_end() ...
+//   cvnet_dir_close();
+//
+// One listing at a time (a new cvnet_dir_open() closes the old). With a
+// server that has OPENDIRX (cvnet_dir_t's extended) the folders come
+// first, then the files, by name. With an older server they come in its
+// own order, and slower (two round trips an entry). Names that start with
+// a dot are left out. With CVNET_E_ADAPTER, cvnet_job_t's why is the adapter's
+// result (CVNET_GET_TNFS: the server said no) and its http the server's
+// TNFS error (2: no such folder, 12: not a folder).
+#define CVNET_DIR_FOLDER        0x01    // cvnet_dirent_t.flags: a folder
+#define CVNET_DIR_UNKNOWN       0x02    // the adapter couldn't tell (its STAT failed): size and time 0
+#define CVNET_DIR_COUNT_UNKNOWN 0xFFFFu
+#define CVNET_DIR_BUF_MIN       269u    // cvnet_dir_read()'s buffer: room for the longest name (255)
+#define CVNET_DIR_BUF_MAX       1020u
+
+typedef struct {
+    uint8_t result;                     // CVNET_GET_*
+    uint8_t tnfs_error;                 // with CVNET_GET_TNFS: the server's error code
+    bool extended;                      // the server has OPENDIRX: folders first, then by name
+    uint16_t count;                     // the server's count of entries, or CVNET_DIR_COUNT_UNKNOWN
+} cvnet_dir_t;
+
+typedef struct {
+    uint8_t flags;                      // CVNET_DIR_FOLDER, CVNET_DIR_UNKNOWN
+    uint32_t size;                      // bytes
+    uint32_t modified;                  // Unix time
+    const char *name;                   // ends with a 0, in cvnet_dir_read()'s buffer (until the next read)
+} cvnet_dirent_t;
+
+// Open a folder: tnfs://host[:port]/path. CVNET_BUSY, then 0 when it is
+// open. CVNET_E_ARG (not tnfs://, too long), CVNET_E_OLD (an adapter
+// without CVNET_FEAT_TNFS_DIR).
+int cvnet_dir_open(const char *url);
+// The last cvnet_dir_open()'s answer: true while that folder is open.
+bool cvnet_dir_opened(cvnet_dir_t *d);
+// The next entries, up to want (0: as many as fit) into buf, size bytes
+// (CVNET_DIR_BUF_MIN to CVNET_DIR_BUF_MAX), which must stay until the
+// request ends and while cvnet_dir_next() reads it. CVNET_BUSY, then 0.
+// The adapter answers within about half a second of having an entry.
+int cvnet_dir_read(uint8_t *buf, uint16_t size, uint8_t want);
+// After cvnet_dir_read() ended 0: its entries in turn, false after the last.
+bool cvnet_dir_next(cvnet_dirent_t *e);
+// The last cvnet_dir_read() had the folder's last entries.
+bool cvnet_dir_end(void);
+// Close the listing on the adapter (its answer isn't waited for).
+// CVNET_OK, CVNET_E_NO_ADAPTER, CVNET_E_OLD, CVNET_E_BUSY (no room this
+// moment: try again).
+int cvnet_dir_close(void);
+
+// ---- the Wi-Fi details and power save (Parrot Wi-Fi 0.2.2) ---------------------------
+typedef struct {
+    uint8_t state;                      // CVNET_WIFI_*
+    bool known;                         // false: not known yet (joining, offline, no network): the network's fields are 0
+    uint8_t mac[6];                     // the Pico's own, in every state (0 with no radio)
+    uint8_t ip[4], netmask[4], gateway[4];
+    uint8_t dns[4], dns2[4];            // the network's DNS servers (dns2 0 if it gave only one)
+    uint8_t bssid[6];                   // the access point's
+    bool power_save;                    // the radio's power save: on unless cvnet_power_save(false)
+} cvnet_wifi_info_t;
+// A request (CVNET_FEAT_WIFI_INFO): ends 0 with *i filled (it must stay
+// until then). CVNET_E_OLD without the feature.
+int cvnet_wifi_info(cvnet_wifi_info_t *i);
+// A request (CVNET_FEAT_POWER): the radio's power save off (false) or back
+// on (true, the default). On, a round trip on the network takes 20 to 150
+// ms. Off is lower and steadier, for networked games, and draws more
+// current. It stays as set until set again or the plugin ends (the next
+// host starts with it on). Ends 0, or CVNET_E_NO_RADIO, CVNET_E_ADAPTER
+// (the chip said no), CVNET_E_OLD.
+int cvnet_power_save(bool on);
+
 // Stop the request running (it ends with CVNET_E_CANCELLED; a file being
 // fetched is deleted).
 void cvnet_cancel(void);
@@ -207,6 +286,7 @@ void cvnet_cancel(void);
 enum {                                  // cvnet_job_t.kind
     CVNET_JOB_NONE, CVNET_JOB_SCAN, CVNET_JOB_JOIN, CVNET_JOB_FORGET, CVNET_JOB_GET, CVNET_JOB_FILE,
     CVNET_JOB_SETUP, CVNET_JOB_SETUP_STOP, CVNET_JOB_BOOTSEL, CVNET_JOB_STAT,
+    CVNET_JOB_DIR_OPEN, CVNET_JOB_DIR_READ, CVNET_JOB_WIFI_INFO, CVNET_JOB_POWER,
 };
 enum {                                  // cvnet_job_t.phase, for a fetch
     CVNET_PHASE_ASKING,                 // asked, nothing back yet
@@ -252,8 +332,11 @@ int cvnet_adapter_protocol(void);
 #define CVNET_FEAT_SETUP    0x0001u     // cvnet_setup_start()
 #define CVNET_FEAT_BOOTSEL  0x0002u     // cvnet_bootsel()
 #define CVNET_FEAT_NO_RADIO 0x0004u     // no Wi-Fi chip answered: a Pico 2, not a Pico 2 W
+#define CVNET_FEAT_WIFI_INFO 0x0008u    // cvnet_wifi_info() (0.2.2)
+#define CVNET_FEAT_POWER    0x0010u     // cvnet_power_save() (0.2.2)
 #define CVNET_FEAT_FUJI     0x0100u     // FujiNet's network device: cvnet_fuji(), cvnet_fuji_reset() (0.2.1)
 #define CVNET_FEAT_TNFS     0x0200u     // tnfs:// URLs: cvnet_get(), cvnet_get_file(), cvnet_stat() (0.2.1)
+#define CVNET_FEAT_TNFS_DIR 0x0400u     // TNFS folders: cvnet_dir_open() and the rest (0.2.2)
 // The adapter's features (CVNET_FEAT_*), 0 with none or a protocol 1 one.
 uint16_t cvnet_adapter_features(void);
 

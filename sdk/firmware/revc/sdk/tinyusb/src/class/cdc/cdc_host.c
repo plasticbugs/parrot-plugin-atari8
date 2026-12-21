@@ -96,7 +96,10 @@ CFG_TUH_MEM_SECTION static cdch_epbuf_t cdch_epbuf[CFG_TUH_CDC];
 //--------------------------------------------------------------------+
 
 // General driver
-static void cdch_process_set_config(tuh_xfer_t *xfer);
+// cvcart: TU_ATTR_UNUSED, as only the serial drivers (FTDI, CP210X, CH34X,
+// PL2303) call it, and with none of them on (Parrot Wi-Fi is CDC-ACM) GCC
+// says it is defined but not used
+TU_ATTR_UNUSED static void cdch_process_set_config(tuh_xfer_t *xfer);
 static void cdch_process_line_state_on_enum(tuh_xfer_t *xfer); // invoked after set config is processed
 static void cdch_internal_control_complete(tuh_xfer_t *xfer);
 static void cdch_set_line_coding_stage1_baudrate_complete(tuh_xfer_t *xfer);

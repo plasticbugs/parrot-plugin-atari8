@@ -161,9 +161,70 @@ static void fake_fuji(uint8_t tag, const uint8_t *p, uint16_t len) {
     }
 }
 
+// the fake's TNFS folder (0.2.2): a folder, a file, a file with the longest name
+static char long_name[256];
+static int dir_pos = -1, dir_closes, dir_bad_reply, power_calls, power_result;
+static uint8_t power_now = 1;
+static void fake_dir(uint8_t type, uint8_t tag, const uint8_t *p, uint16_t len) {
+    uint8_t r[1024];
+    memset(long_name, 'n', 255);
+    const struct { const char *name; uint8_t flags; uint32_t size, mtime; } e[3] = {
+        {"arcade", 1, 0, 0}, {"a.col", 0, 100, 1734000100}, {long_name, 0, 7, 9}};
+    if (type == 0x14) {                                 // OPENDIR: url
+        const bool there = len > 2 && memchr(p + 2, 'X', len - 2) == NULL;
+        dir_pos = there ? 0 : -1;
+        r[0] = there ? 0 : 14, r[1] = there ? 0 : 2, r[2] = there ? 1 : 0;
+        r[3] = there ? 3 : 0xFF, r[4] = there ? 0 : 0xFF;
+        return reply(0x94, tag, r, 5);
+    }
+    if (type == 0x16) {                                 // CLOSEDIR
+        dir_closes++;
+        dir_pos = -1;
+        r[0] = 0;
+        return reply(0x96, tag, r, 1);
+    }
+    // READDIR: want, room
+    const uint8_t want = p[0];
+    const uint16_t room = (uint16_t)(p[1] | p[2] << 8);
+    if (dir_pos < 0) {
+        r[0] = 14, r[1] = 6, r[2] = 0, r[3] = 1;
+        return reply(0x95, tag, r, 4);
+    }
+    uint16_t at = 4;
+    int c = 0;
+    while (dir_pos < 3 && (!want || c < want)) {
+        const uint8_t nl = (uint8_t)strlen(e[dir_pos].name);
+        if (at + 10u + nl > room) break;
+        r[at] = e[dir_pos].flags;
+        for (int k = 0; k < 4; k++) r[at + 1 + k] = (uint8_t)(e[dir_pos].size >> (8 * k));
+        for (int k = 0; k < 4; k++) r[at + 5 + k] = (uint8_t)(e[dir_pos].mtime >> (8 * k));
+        r[at + 9] = nl;
+        memcpy(r + at + 10, e[dir_pos].name, nl);
+        at = (uint16_t)(at + 10u + nl);
+        c++;
+        dir_pos++;
+    }
+    r[0] = 0, r[1] = 0, r[2] = (uint8_t)(c + dir_bad_reply), r[3] = dir_pos >= 3;
+    return reply(0x95, tag, r, at);
+}
+
 static void fake_request(uint8_t type, uint8_t tag, const uint8_t *p, uint16_t len) {
     uint8_t r[1024];
     switch (type) {
+    case 0x0C: {                                    // WIFI_INFO (0.2.2)
+        static const uint8_t info[35] = {2, 1, 0x02, 0x50, 0x57, 0, 0, 1, 10, 0, 0, 7, 255, 255, 255, 0,
+                                         10, 0, 0, 1, 10, 0, 0, 1, 8, 8, 4, 4, 0x02, 0, 0, 0, 0, 0xAA, 1};
+        memcpy(r, info, 35);
+        r[34] = power_now;
+        return reply(0x8C, tag, r, 35);
+    }
+    case 0x0D:                                      // POWER_SAVE (0.2.2)
+        power_calls++;
+        if (!power_result) power_now = p[0];
+        r[0] = (uint8_t)power_result, r[1] = power_now;
+        return reply(0x8D, tag, r, 2);
+    case 0x14: case 0x15: case 0x16:
+        return fake_dir(type, tag, p, len);
     case 1: {                                       // HELLO
         if (!answers) return;
         if (len) hellos_with_payload++;
@@ -791,6 +852,89 @@ static void test_fuji_timeout_and_loss(void) {
     CHECK(cvnet_fuji(&st, fdata, sizeof fdata) == CVNET_BUSY && fuji_wait(50, &a) == CVNET_OK && a.len == 4);
 }
 
+// 0.2.2: TNFS folders, the Wi-Fi details and power save
+static void test_022(void) {
+    cvnet_job_t j;
+    cvnet_wifi_info_t wi;
+    static uint8_t buf[CVNET_DIR_BUF_MAX];
+    // an adapter without them (0.2.1): CVNET_E_OLD at once
+    CHECK(cvnet_dir_open("tnfs://h/games") == CVNET_E_OLD && cvnet_wifi_info(&wi) == CVNET_E_OLD);
+    CHECK(cvnet_power_save(false) == CVNET_E_OLD && cvnet_dir_read(buf, 300, 0) == CVNET_E_OLD);
+    features = 0x071B;                  // Parrot Wi-Fi 0.2.2
+    plug(false);
+    run(5);
+    plug(true);
+    run(50);
+    CHECK(cvnet_adapter_features() == 0x071B && (cvnet_adapter_features() & CVNET_FEAT_TNFS_DIR));
+    run(4000);
+    // a folder
+    cvnet_dir_t d;
+    CHECK(cvnet_dir_open("https://h/games") == CVNET_E_ARG && cvnet_dir_open(NULL) == CVNET_E_ARG);
+    CHECK(cvnet_dir_open("tnfs://h/games") == CVNET_BUSY && cvnet_dir_open("tnfs://h/games") == CVNET_E_BUSY);
+    CHECK(wait_job(100, &j) == CVNET_OK && j.kind == CVNET_JOB_DIR_OPEN);
+    CHECK(cvnet_dir_opened(&d) && d.result == 0 && d.extended && d.count == 3);
+    CHECK(cvnet_dir_read(buf, 100, 0) == CVNET_E_ARG && cvnet_dir_read(NULL, 300, 0) == CVNET_E_ARG);
+    CHECK(cvnet_dir_read(buf, 1021, 0) == CVNET_E_ARG);
+    cvnet_dirent_t e;
+    CHECK(cvnet_dir_read(buf, CVNET_DIR_BUF_MAX, 0) == CVNET_BUSY && wait_job(100, &j) == CVNET_OK);
+    CHECK(cvnet_dir_next(&e) && e.flags == CVNET_DIR_FOLDER && !strcmp(e.name, "arcade"));
+    CHECK(cvnet_dir_next(&e) && e.flags == 0 && e.size == 100 && e.modified == 1734000100 && !strcmp(e.name, "a.col"));
+    CHECK(cvnet_dir_next(&e) && strlen(e.name) == 255 && e.size == 7 && e.modified == 9);
+    CHECK(!cvnet_dir_next(&e) && cvnet_dir_end());
+    // one at a time, in the smallest buffer
+    CHECK(cvnet_dir_open("tnfs://h/games") == CVNET_BUSY && wait_job(100, &j) == CVNET_OK && !cvnet_dir_end());
+    int seen = 0, reads = 0;
+    while (!cvnet_dir_end() && reads < 10) {
+        CHECK(cvnet_dir_read(buf, CVNET_DIR_BUF_MIN, 1) == CVNET_BUSY && wait_job(100, &j) == CVNET_OK);
+        reads++;
+        while (cvnet_dir_next(&e)) seen++;
+    }
+    CHECK(seen == 3 && reads == 3);
+    CHECK(cvnet_dir_close() == CVNET_OK);
+    run(3);
+    CHECK(dir_closes == 1 && !cvnet_dir_opened(&d));
+    // no folder open: the adapter's EBADF
+    CHECK(cvnet_dir_read(buf, 300, 0) == CVNET_BUSY && wait_job(100, &j) == CVNET_E_ADAPTER);
+    CHECK(j.why == CVNET_GET_TNFS && j.http == 6 && cvnet_dir_end() && !cvnet_dir_next(&e));
+    // no such folder
+    CHECK(cvnet_dir_open("tnfs://h/X") == CVNET_BUSY && wait_job(100, &j) == CVNET_E_ADAPTER);
+    CHECK(j.why == CVNET_GET_TNFS && j.http == 2 && !cvnet_dir_opened(&d) && d.result == CVNET_GET_TNFS);
+    CHECK(!strcmp(cvnet_words(CVNET_E_ADAPTER, &j), "That isn't on the file server."));
+    // a reply whose count and bytes don't agree
+    CHECK(cvnet_dir_open("tnfs://h/games") == CVNET_BUSY && wait_job(100, &j) == CVNET_OK);
+    dir_bad_reply = 1;
+    CHECK(cvnet_dir_read(buf, 300, 1) == CVNET_BUSY && wait_job(100, &j) == CVNET_E_ADAPTER && !cvnet_dir_next(&e));
+    dir_bad_reply = 0;
+    // the Wi-Fi details
+    memset(&wi, 0xEE, sizeof wi);
+    CHECK(cvnet_wifi_info(NULL) == CVNET_E_ARG);
+    CHECK(cvnet_wifi_info(&wi) == CVNET_BUSY && wait_job(100, &j) == CVNET_OK && j.kind == CVNET_JOB_WIFI_INFO);
+    static const uint8_t mac[6] = {0x02, 0x50, 0x57, 0, 0, 1}, bssid[6] = {0x02, 0, 0, 0, 0, 0xAA};
+    CHECK(wi.state == CVNET_WIFI_ONLINE && wi.known && !memcmp(wi.mac, mac, 6) && wi.ip[3] == 7 && wi.netmask[0] == 255);
+    CHECK(wi.gateway[3] == 1 && wi.dns[0] == 10 && wi.dns2[0] == 8 && !memcmp(wi.bssid, bssid, 6) && wi.power_save);
+    // power save
+    CHECK(cvnet_power_save(false) == CVNET_BUSY && wait_job(100, &j) == CVNET_OK && power_now == 0 && power_calls == 1);
+    CHECK(cvnet_wifi_info(&wi) == CVNET_BUSY && wait_job(100, &j) == CVNET_OK && !wi.power_save);
+    power_result = 2;
+    CHECK(cvnet_power_save(true) == CVNET_BUSY && wait_job(100, &j) == CVNET_E_ADAPTER && power_now == 0);
+    CHECK(!strcmp(cvnet_words(CVNET_E_ADAPTER, &j), "The adapter's Wi-Fi chip said no."));
+    power_result = 1;
+    CHECK(cvnet_power_save(true) == CVNET_BUSY && wait_job(100, &j) == CVNET_E_NO_RADIO);
+    power_result = 0;
+    CHECK(cvnet_power_save(true) == CVNET_BUSY && wait_job(100, &j) == CVNET_OK && power_now == 1);
+    features = 0x071F;                  // no radio: at once
+    plug(false);
+    run(5);
+    plug(true);
+    run(50);
+    CHECK(cvnet_power_save(false) == CVNET_E_NO_RADIO && power_calls == 4);
+    features = 0x071B;
+    plug(false);
+    run(5);
+    plug(true);
+    run(4050);
+}
+
 static void test_tnfs(void) {
     cvnet_job_t j;
     cvnet_stat_t s;
@@ -800,6 +944,8 @@ static void test_tnfs(void) {
     CHECK(s.result == 0 && s.size == 57344 && s.mode == 0x81A4 && s.modified == 0x40302010 && s.created == 1);
     CHECK(cvnet_stat("tnfs://apps.irata.online/X") == CVNET_BUSY);
     CHECK(wait_job(100, &j) == CVNET_E_ADAPTER && j.why == CVNET_GET_TNFS && j.http == 2 && !cvnet_stat_result(&s));
+    CHECK(!strcmp(cvnet_words(CVNET_E_ADAPTER, &j), "That isn't on the file server."));
+    j.http = 1;
     CHECK(!strcmp(cvnet_words(CVNET_E_ADAPTER, &j), "The file server said no."));
     const int g0 = tnfs_gets;
     for (uint32_t i = 0; i < sizeof big; i++) big[i] = (uint8_t)(i * 7 + (i >> 9));
@@ -828,6 +974,7 @@ int main(void) {
     test_fuji();
     test_fuji_timeout_and_loss();
     test_tnfs();
+    test_022();
     printf("cvnet_test%s: %d checks, %d failed\n", CVNET_EXT_MEM ? " (CVNET_EXT_MEM)" : "", checks, fails);
     return fails != 0;
 }

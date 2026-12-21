@@ -16,7 +16,8 @@
 #                     CVF_BACK_TO_BACK=1 if it has BACK_TO_BACK, and
 #                     CVPLUGIN_NEED0="/PATH" ... for cvcart_plugin()'s NEEDS,
 #                     as cvplugin.cmake defines them, and the defines of
-#                     PLUGIN_SHARED_DEFINES the file gives (DIPS_NO_CREATE),
+#                     PLUGIN_SHARED_DEFINES the file gives (DIPS_NO_CREATE,
+#                     FSRO_WSCRATCH),
 #                     and CVLUA_HOME="/PATH" for parrotcart_lua()'s HOME, as
 #                     cmake/parrotcart.cmake defines it
 #       ID_VAR        cvcart_plugin()'s ID, or ""
@@ -52,9 +53,11 @@
 set(PLUGIN_USB_FEATURES PADS KEYBOARD MOUSE MIDI_IN MIDI_OUT MIDI_TIMED NET PICO_UF2)
 # defines that change what a plugin does, not only how the chip builds it:
 # wherever the CMakeLists.txt gives one (target_compile_definitions(), a
-# source's COMPILE_DEFINITIONS), the builds here define it for every file
-# (lib/dips's DIPS_NO_CREATE: the page's "not saved" path, as on the cart)
-set(PLUGIN_SHARED_DEFINES DIPS_NO_CREATE)
+# source's COMPILE_DEFINITIONS), the builds here define it for every file,
+# the SDK's too (lib/dips's DIPS_NO_CREATE: the page's "not saved" path, as
+# on the cart; FSRO_WSCRATCH: fsro.c's writer's scratch in the plugin's
+# memory, fs_set_scratch(), which the plugin calls only when it is set)
+set(PLUGIN_SHARED_DEFINES DIPS_NO_CREATE FSRO_WSCRATCH)
 
 function(plugin_read dir features_var id_var name_var)
   set(text "")

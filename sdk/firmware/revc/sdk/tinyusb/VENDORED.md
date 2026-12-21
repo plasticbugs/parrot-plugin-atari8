@@ -126,6 +126,10 @@ Changed, each marked `cvcart`:
   again for ever. usbh enumerates one device at a time and holds every
   other attach till the one being set up ends, so nothing after the reader
   was ever set up. `../test/msc_test.c` has it.
+- `src/class/cdc/cdc_host.c`: `cdch_process_set_config()` is
+  `TU_ATTR_UNUSED`. Only the serial drivers (FTDI, CP210X, CH34X, PL2303)
+  call it, and NET (the Parrot Wi-Fi adapter, CDC-ACM) has none of them, so
+  GCC warned that it is defined but not used. No code changes.
 - `src/portable/raspberrypi/rp2040/hcd_rp2040.c`: `CFG_TUH_RP2_IRQ_HOOK`,
   if the configuration defines it, sees each interrupt's status before it is
   handled (Pad Test counts the errors with it). Nothing otherwise.

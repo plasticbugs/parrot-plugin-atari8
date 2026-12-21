@@ -50,7 +50,7 @@ static inline int cvak_u16(uint16_t *u, const char *s) {
 // Read a key into buf (max bytes at most). Returns its length (0-64; the
 // file's first max bytes if it is longer), FS_ENOFILE if it isn't there
 // (nor /FujiNet/Settings), or another FS_* error from the card.
-static int cvak_read(fs_t *fs, uint8_t *sec, uint16_t creator, uint8_t app, uint8_t key, uint8_t *buf, int max) {
+static inline int cvak_read(fs_t *fs, uint8_t *sec, uint16_t creator, uint8_t app, uint8_t key, uint8_t *buf, int max) {
     char name[16], path[48];
     cvak_name(name, creator, app, key, "key");
     snprintf(path, sizeof path, CVAK_DIR "/%s", name);
@@ -77,7 +77,7 @@ static int cvak_read(fs_t *fs, uint8_t *sec, uint16_t creator, uint8_t app, uint
 // short by the power leaves the old key or the new one, never half of one.
 // Returns FS_OK or an FS_* error (FS_ENOWRITE: fs has no writer; FS_ENAME:
 // n out of range).
-static int cvak_write(fs_t *fs, uint8_t *sec, uint16_t creator, uint8_t app, uint8_t key, const uint8_t *buf, int n) {
+static inline int cvak_write(fs_t *fs, uint8_t *sec, uint16_t creator, uint8_t app, uint8_t key, const uint8_t *buf, int n) {
     uint16_t u[24], to[16];
     fs_file_t d, e;
     bool made;

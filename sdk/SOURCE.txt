@@ -1,3 +1,23 @@
+commit 0f2ab2d00be003d6a395e240455a4ff7ccf9d06a
+date   2026-12-21T09:19:06-08:00
+about  cvlaunch.h: a static assert C++ takes too (CVL_STATIC_ASSERT)
+copied 2026-12-21T17:55:00Z by hand: a three-way merge, 7044d24 the base
+
+0f2ab2d is the cart's branch fujinet, 7044d24 and four commits, for
+Parrot Wi-Fi 0.2.2: cvnet_dir_open() and the rest (TNFS folders,
+CVNET_FEAT_TNFS_DIR bit 10), cvnet_wifi_info() (CVNET_FEAT_WIFI_INFO bit
+3) and cvnet_power_save() (CVNET_FEAT_POWER bit 4) in cvnet.c/.h (9ea537c,
+and 8d6cc6c, its fix for a plugin with NET and CARD), cvak_read() and
+cvak_write() static inline in cvappkey.h, the README's FujiNet section,
+test/cvnet_test.c, TinyUSB's cdc_host.c without its unused-function
+warning (ec4efa0, tinyusb/VENDORED.md), cvlaunch.h's static asserts in a
+form C++ takes too (0f2ab2d), and test/run.sh (cvnet.c compiled with
+CVNET_CARD, cvlaunch.h as C++). cvnet.c/.h, cvappkey.h, cvlaunch.h,
+test/cvnet_test.c, cdc_host.c and VENDORED.md were copied as they are
+(the kit hadn't changed them since 7044d24), README.md and test/run.sh
+by a three-way merge with 7044d24 as the base, which kept the kit's own
+parts below.
+
 commit 7044d2450e5d7482331d5c0ae33fd627b775cbeb
 date   2026-12-21T01:51:02-08:00
 about  SDK README: cvnet_get_file() needs its folder; cvnet.h spacing
