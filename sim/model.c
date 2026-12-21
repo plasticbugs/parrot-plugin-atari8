@@ -33,15 +33,15 @@ static void model_mailbox(void);
 #define SIM_MAILBOX()       model_mailbox()
 #define SIM_FAIL()          sim_on_fail()
 #define SIM_END()           sim_on_end(fails)
-#define SIM_MIDI(b, n, dev) midi_send((b), (n), (dev), now_us)
+#define SIM_MIDI(b, n, dev) sim_midi_send((b), (n), (dev), now_us)
 #define SIM_EVENT(w, v)     sim_on_event((w), (v))
-#define SIM_SOUND_FILE()    opt.lists
+#define SIM_SOUND_FILE()    sim_opt.lists
 
 #undef _DEFAULT_SOURCE                  // (host.c defines it again; the headers have it already)
 #define main host_main
-#define pread card_pread
-#define pwrite card_pwrite
-#define open card_fopen
+#define pread sim_card_pread
+#define pwrite sim_card_pwrite
+#define open sim_card_fopen
 #define off_t int64_t
 #include "../test/host/host.c"
 #undef main
@@ -63,7 +63,7 @@ static void model_mailbox(void);
 static void model_psg(const uint8_t *b, unsigned n, uint32_t t) {
     const double frame = (double)(next_frame - FRAME_US);
     const double byte_t = f_b2b ? 51.0 : 52.0;     // (back to back, by MAME's costs, as host.c times the lists)
-    for (unsigned i = 0; i < n; i++) audio_write(frame + (t + 75 + byte_t * i) * T_US, b[i]);
+    for (unsigned i = 0; i < n; i++) sim_audio_write(frame + (t + 75 + byte_t * i) * T_US, b[i]);
 }
 
 // the screen kernel: as midihello.asm's sound loop, once SND_SEQ changes,
@@ -75,41 +75,41 @@ static void model_mailbox(void) {
     double t = (double)now_us;
     if (mbox[MB_NSEQ] != nseq_sent) {
         nseq_sent = mbox[MB_NSEQ];
-        audio_write(t, mbox[MB_NCTL]);
+        sim_audio_write(t, mbox[MB_NCTL]);
         t += 50 * T_US;
     }
-    for (int i = 0; i < MB_SND_LEN; i++) audio_write(t + 50 * T_US * i, mbox[MB_SND + i]);
+    for (int i = 0; i < MB_SND_LEN; i++) sim_audio_write(t + 50 * T_US * i, mbox[MB_SND + i]);
 }
 
 // ---- what host.c's main() does, from the options ---------------------------------------
 void model_init(void) {
     static char path[4096];
-    out_dir = opt.out;
-    end_us = opt.end_us < 0 ? UINT64_MAX : (uint64_t)opt.end_us;
+    out_dir = sim_opt.out;
+    end_us = sim_opt.end_us < 0 ? UINT64_MAX : (uint64_t)sim_opt.end_us;
     snprintf(path, sizeof path, "%s/log.txt", out_dir);
     log_file = fopen(path, "w");
-    if (opt.lists) snprintf(path, sizeof path, "%s/lists.bin", out_dir);
+    if (sim_opt.lists) snprintf(path, sizeof path, "%s/lists.bin", out_dir);
     else snprintf(path, sizeof path, "%s", NULL_DEVICE);
     listf = fopen(path, "wb");
     if (!log_file || !listf) { perror(out_dir); exit(2); }
-    if (opt.lists) {                    // (a screen plugin's cvk_start() makes it again)
+    if (sim_opt.lists) {                    // (a screen plugin's cvk_start() makes it again)
         snprintf(path, sizeof path, "%s/sound.bin", out_dir);
         remove(path);
     }
-    if (opt.script) script_at = script = strdup(opt.script);
-    if (opt.no_psram) {
+    if (sim_opt.script) script_at = script = strdup(sim_opt.script);
+    if (sim_opt.no_psram) {
         static char no_psram[] = "PC_NO_PSRAM=1";
         putenv(no_psram);
     }
-    if (opt.usb == USB_HOST) computer = false;          // a hub on the port, not a computer
-    if (opt.usb == USB_ASK) { computer = false; computer_asks = true; }
-    if (card_present()) {
+    if (sim_opt.usb == USB_HOST) computer = false;          // a hub on the port, not a computer
+    if (sim_opt.usb == USB_ASK) { computer = false; computer_asks = true; }
+    if (sim_card_present()) {
         card_fd = 3;
-        sd_info.mb = card_mb();
+        sd_info.mb = sim_card_mb();
         snprintf(sd_info.name, sizeof sd_info.name, "SIM");
     }
-    for (int k = 0; k < CVN_NEEDS && k < 4; k++) need_given[k] = opt.need[k];
-    if (!opt.no_launch) launch(opt.id ? opt.id : "sim.plugin", opt.open);
+    for (int k = 0; k < CVN_NEEDS && k < 4; k++) need_given[k] = sim_opt.need[k];
+    if (!sim_opt.no_launch) launch(sim_opt.id ? sim_opt.id : "sim.plugin", sim_opt.open);
 }
 
 void model_run(void) {

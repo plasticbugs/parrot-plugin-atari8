@@ -143,18 +143,48 @@ if(plugin_features MATCHES "CVF_CTRL2")
   message(STATUS "its frame kernel reads controller 2 as well (CONTROLLER2)")
 endif()
 
-set(includes
-  "${KIT}/test/host/include"          # the models' stand-ins for the pico-sdk (first: cvpsram.h too)
-  "${CMAKE_CURRENT_LIST_DIR}/include" # and the simulator's
-  "${PLUGIN_DIR}" ${PLUGIN_INCLUDES} ${plugin_cmake_includes}
-  "${KIT}/lib" "${SDK}/sdk" "${SDK}/midihello" "${SDK}/sdplayer")
+# pins.h, the cart's pin order, as cvframes_use() makes it for a frame plugin
+# (sdk/mkpins.py): an emulator plugin that watches the bus itself includes it
+set(gen "${CMAKE_BINARY_DIR}/gen")
+find_package(Python3 COMPONENTS Interpreter QUIET)
+if(Python3_FOUND)
+  file(MAKE_DIRECTORY "${gen}")
+  execute_process(COMMAND "${Python3_EXECUTABLE}" "${SDK}/sdk/mkpins.py" "${gen}/pins.h" RESULT_VARIABLE pins_failed)
+  if(pins_failed)
+    message(STATUS "sdk/mkpins.py failed: no pins.h")
+  endif()
+else()
+  message(STATUS "no Python 3: no pins.h (sdk/mkpins.py)")
+endif()
 
+# The plugin's files look in its own folders first, as on the cart; the
+# simulator's own files and the SDK's look in the SDK's first, so a
+# plugin's vdp.h (an emulator's) doesn't hide midihello's from them.
+set(stand_ins
+  "${KIT}/test/host/include"          # the models' stand-ins for the pico-sdk (first: cvpsram.h too)
+  "${CMAKE_CURRENT_LIST_DIR}/include") # and the simulator's
+set(sdk_includes "${KIT}/lib" "${SDK}/sdk" "${SDK}/midihello" "${SDK}/sdplayer" "${gen}")
+set(includes ${stand_ins} "${PLUGIN_DIR}" ${PLUGIN_INCLUDES} ${plugin_cmake_includes} ${sdk_includes})
+set(sim_includes ${stand_ins} ${sdk_includes})
+if(APPLE)
+  list(APPEND includes "${CMAKE_CURRENT_LIST_DIR}/compat/macos")   # <malloc.h>, which some cores include
+endif()
+
+# The free RAM past .bss: on the cart from the linker's __bss_end__ to the
+# launch block. Here it's sim_free_ram (sim/extra.c), SIM_FREE_RAM bytes.
+set(free_ram SIM_FREE_RAM=307200)
+
+# CVL_BLOCK, the launch block, is the models' copy here (test/host's
+# include/host_cvl.h, given to every file first, as test/host/build.sh does)
+set(host_cvl "${KIT}/test/host/include/host_cvl.h")
 if(MSVC)
-  set(common_options /W3 /utf-8 "/FI${CMAKE_CURRENT_LIST_DIR}/compat/msvc/msvc.h")
+  set(common_options /W3 /utf-8 "/FI${CMAKE_CURRENT_LIST_DIR}/compat/msvc/msvc.h" "/FI${host_cvl}")
   list(APPEND includes "${CMAKE_CURRENT_LIST_DIR}/compat/msvc")
+  list(APPEND sim_includes "${CMAKE_CURRENT_LIST_DIR}/compat/msvc")
 else()
   # (-Wno-deprecated-declarations: macOS's sprintf, fine in code for the Pico)
-  set(common_options -Wall -Wextra -Wno-missing-field-initializers -Wno-unused-parameter -Wno-deprecated-declarations)
+  set(common_options -Wall -Wextra -Wno-missing-field-initializers -Wno-unused-parameter -Wno-deprecated-declarations
+                     -include "${host_cvl}")
   if(CMAKE_C_COMPILER_ID STREQUAL "GNU")
     # (GCC at -O2: text cut to fit 32 columns on purpose, in the SDK and the examples)
     list(APPEND common_options -Wno-format-truncation -Wno-stringop-truncation)
@@ -163,6 +193,15 @@ endif()
 if(SIM_SANITIZE)
   add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer)
   add_link_options(-fsanitize=address,undefined)
+endif()
+# Unused functions are left out at the link, as on the cart: an emulator
+# core's calls that the plugin never makes need no stubs. (MSVC's Release
+# link does it already.)
+if(APPLE)
+  add_link_options(-Wl,-dead_strip)
+elseif(NOT MSVC)
+  add_compile_options(-ffunction-sections -fdata-sections)
+  add_link_options(-Wl,--gc-sections)
 endif()
 # someone else's code (PLUGIN_VENDOR): its warnings and its undefined
 # behaviour (a shift of a negative number, a read off a word's boundary)
@@ -180,7 +219,8 @@ add_library(plugin OBJECT ${plugin_sources})
 target_include_directories(plugin PRIVATE ${includes})
 target_compile_options(plugin PRIVATE ${common_options})
 target_compile_definitions(plugin PRIVATE $<$<COMPILE_LANGUAGE:C>:main=plugin_main>
-                                          $<$<COMPILE_LANGUAGE:CXX>:main=plugin_main_cxx> ${plugin_features} ${PLUGIN_DEFINES})
+                                          $<$<COMPILE_LANGUAGE:CXX>:main=plugin_main_cxx> ${plugin_features}
+                                          __bss_end__=sim_free_ram ${free_ram} ${PLUGIN_DEFINES})
 if(APPLE)
   # an ELF section by name (QuickNES: __attribute__((section(".time_critical.x"))))
   # isn't a Mach-O one: there, a plain "used" instead
@@ -219,9 +259,11 @@ endif()
 # what a plugin adds to its own CMake sources when it uses it (swzip.c: zip
 # files; cvfont.c and cvedit.c, by cvfont_use() and cvedit_use()), as a
 # library, so it fills in only what the plugin's own files don't have: a
-# plugin with its own copy still links
-add_library(sdkextra STATIC "${SDK}/sdk/swzip.c" "${SDK}/sdk/cvfont.c" "${SDK}/sdk/cvedit.c")
-target_include_directories(sdkextra PRIVATE ${includes})
+# plugin with its own copy still links. vdp.c too, for the plugin's
+# canvas_*() calls: the simulator's own copy has other names (below)
+add_library(sdkextra STATIC "${SDK}/sdk/swzip.c" "${SDK}/sdk/cvfont.c" "${SDK}/sdk/cvedit.c"
+                            "${SDK}/midihello/vdp.c")
+target_include_directories(sdkextra PRIVATE ${sim_includes})
 target_compile_options(sdkextra PRIVATE ${common_options})
 
 # ---- the simulator -----------------------------------------------------------------
@@ -229,16 +271,26 @@ add_executable(parrotsim
   main.c model.c audio.c psg.c input.c card.c extra.c midi.c
   "${KIT}/test/host/tms9918.c"
   "${SDK}/midihello/vdp.c" "${SDK}/sdplayer/fsro.c" "${SDK}/sdk/cvscreen.c" "${SDK}/sdk/swpro.c"
-  "${SDK}/sdk/cvusb_keys.c" "${SDK}/sdk/cvusb_midi.c" "${SDK}/sdk/cvscale.c"
+  "${SDK}/sdk/cvusb_keys.c" "${SDK}/sdk/cvusb_midi.c" "${SDK}/sdk/cvmidiq.c" "${SDK}/sdk/cvscale.c"
+  "${SDK}/sdk/cvnet.c" "${SDK}/sdk/cvpico.c"
   $<TARGET_OBJECTS:plugin>)
 if(main_in_cxx)
   target_sources(parrotsim PRIVATE cxxmain.cpp)
 endif()
 # host.c wraps the SDK's cvs_update to watch it (as test/host/build.sh builds it)
 set_source_files_properties("${SDK}/sdk/cvscreen.c" PROPERTIES COMPILE_DEFINITIONS cvs_update=sdk_cvs_update)
-target_include_directories(parrotsim PRIVATE ${includes})
+target_include_directories(parrotsim PRIVATE ${sim_includes})
 target_compile_options(parrotsim PRIVATE ${common_options})
-target_compile_definitions(parrotsim PRIVATE SIM_PLUGIN_ID="${plugin_id}" SIM_PLUGIN_NAME="${plugin_name}" ${plugin_features})
+target_compile_definitions(parrotsim PRIVATE SIM_PLUGIN_ID="${plugin_id}" SIM_PLUGIN_NAME="${plugin_name}" ${plugin_features}
+                                             ${free_ram})
+# The simulator's own functions are sim_*, so a plugin's psg_init or
+# audio_write (an emulator core's) is its own. The SDK's vdp.c, which the
+# console's model runs the lists with, is renamed the same way in here: an
+# emulator's vdp_init and vdp_run don't meet it, and the plugin's own calls
+# to it find sdkextra's copy.
+foreach(f vdp_init vdp_run vdp_list vdp_list_reg vdp_picture vdp_rgb canvas_init canvas_all_dirty canvas_fill canvas_text)
+  target_compile_definitions(parrotsim PRIVATE ${f}=sim_${f})
+endforeach()
 target_link_libraries(parrotsim PRIVATE sdkextra SDL3::SDL3 rtmidi)
 if(ZLIB_FOUND)
   target_link_libraries(parrotsim PRIVATE ZLIB::ZLIB)

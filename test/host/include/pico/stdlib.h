@@ -6,8 +6,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "pico.h"                   // uint, __not_in_flash_func and the like
 #include "pico/time.h"              // (C++ plugins include it as they would the pico-sdk's: it has extern "C")
-typedef unsigned int uint;
 #ifndef MAX                         // (as the pico-sdk's pico/platform/compiler.h)
 #define MAX(a, b) ((a) > (b) ? (a) : (b))
 #endif

@@ -1,7 +1,7 @@
 // card.c -- the SD card, under the models' cvsd_read() and cvsd_write().
 //
 // host.c reads its card with pread() and writes it with pwrite() on its
-// card_fd; model.c points those at card_pread() and card_pwrite(), so the
+// card_fd; model.c points those at sim_card_pread() and sim_card_pwrite(), so the
 // plugin's reads and writes go through the SDK's own file system (fsro.c)
 // to one of these:
 //
@@ -54,7 +54,7 @@ typedef struct {
     bool lfn;                           // with a long name before it
     uint32_t first_clus, nclus;
     uint32_t entries;                   // a folder's 32-byte entries
-    bool seen;                          // (card_sync)
+    bool seen;                          // (sim_card_sync)
 } node_t;
 
 typedef struct { uint32_t lba, nsec; int node; } span_t;   // a file's sectors
@@ -70,7 +70,7 @@ static struct {
     span_t *spans;
     int nspans;
     bool structural;                    // the FATs or a folder were written
-    bool overlaid;                      // a sector is held in memory (card_sync has work)
+    bool overlaid;                      // a sector is held in memory (sim_card_sync has work)
     SDL_IOStream *img;
     uint64_t img_bytes;
 } C;
@@ -491,6 +491,14 @@ static SDL_IOStream *file_io(int node, bool rw) {
     return fh[i].io;
 }
 
+static void file_io_close(int node) {
+    for (int i = 0; i < 8; i++)
+        if (fh[i].io && fh[i].node == node) {
+            SDL_CloseIO(fh[i].io);
+            fh[i].io = NULL;
+        }
+}
+
 static const span_t *span_at(uint32_t lba) {
     int lo = 0, hi = C.nspans - 1;
     while (lo <= hi) {
@@ -558,31 +566,31 @@ static bool sector_write(uint32_t lba, const uint8_t *buf) {
 }
 
 // ---- what host.c calls ------------------------------------------------------------------
-int64_t card_pread(int fd, void *buf, size_t n, int64_t off) {
+int64_t sim_card_pread(int fd, void *buf, size_t n, int64_t off) {
     (void)fd;
     if (n != SEC || off % SEC || !C.mode) return -1;
     return sector_read((uint32_t)(off / SEC), buf) ? SEC : -1;
 }
 
-int64_t card_pwrite(int fd, const void *buf, size_t n, int64_t off) {
+int64_t sim_card_pwrite(int fd, const void *buf, size_t n, int64_t off) {
     (void)fd;
     if (n != SEC || off % SEC || !C.mode) return -1;
     return sector_write((uint32_t)(off / SEC), buf) ? SEC : -1;
 }
 
-int card_fopen(const char *path, int flags) {
+int sim_card_fopen(const char *path, int flags) {
     (void)flags;
-    return card_open(path) ? 3 : -1;
+    return sim_card_open(path) ? 3 : -1;
 }
 
-bool card_present(void) { return C.mode != 0; }
+bool sim_card_present(void) { return C.mode != 0; }
 
-uint32_t card_mb(void) {
+uint32_t sim_card_mb(void) {
     if (C.mode == 2) return (uint32_t)(C.img_bytes >> 20);
     return (uint32_t)(((uint64_t)PART_LBA + C.total_secs) >> 11);
 }
 
-bool card_open(const char *path) {
+bool sim_card_open(const char *path) {
     SDL_PathInfo info;
     if (!SDL_GetPathInfo(path, &info) || (info.type != SDL_PATHTYPE_DIRECTORY && info.type != SDL_PATHTYPE_FILE)) {
         fprintf(stderr, "--card: %s isn't a folder or a disk image\n", path);
@@ -602,7 +610,7 @@ bool card_open(const char *path) {
     C.mode = 1;
     int files = 0;
     for (int i = 0; i < C.nn; i++) files += !C.n[i].dir;
-    printf("card: %s as FAT32, %d files in %d folders, %u MB\n", C.root, files, C.nn - files, card_mb());
+    printf("card: %s as FAT32, %d files in %d folders, %u MB\n", C.root, files, C.nn - files, sim_card_mb());
     return true;
 }
 
@@ -639,6 +647,19 @@ static int original(uint32_t clus, const char *rel) {
     return -1;
 }
 
+// an original file with this path, by name: one deleted on the card and a
+// new one made with its name (a file replaced by a rename, as an update
+// puts a new version in place). -1 if none
+static int same_path(const char *rel) {
+    char a[1024];
+    for (int i = 0; i < C.nn; i++) {
+        if (C.n[i].dir) continue;
+        ascii_path(C.n[i].rel, a, sizeof a);
+        if (!SDL_strcasecmp(a, rel)) return i;
+    }
+    return -1;
+}
+
 static bool touched(const node_t *e) {      // a sector of it held in memory
     const uint32_t first = PART_LBA + clus_rel(e->first_clus);
     for (uint32_t k = 0; k < e->nclus * C.spc; k++)
@@ -646,11 +667,23 @@ static bool touched(const node_t *e) {      // a sector of it held in memory
     return false;
 }
 
-// a file from the volume into the folder: an original over itself, a new one by its name
+// a file from the volume into the folder: an original over itself, a new one by its name.
+// An original's sectors that weren't written are read from the file itself,
+// so its new bytes go to a hidden file beside it first, which then takes its
+// place (a session that made or deleted a file keeps every later write in
+// memory, a save's one sector too).
 static void save_file(int i, const char *rel, fs_file_t *f) {
-    char host[4096];
-    if (i >= 0) snprintf(host, sizeof host, "%s", C.n[i].host);
-    else {
+    char host[4096], out[4200];
+    if (i >= 0) {
+        snprintf(host, sizeof host, "%s", C.n[i].host);
+        const char *slash = strrchr(host, '/');
+#ifdef _WIN32
+        const char *bs = strrchr(host, '\\');
+        if (!slash || (bs && bs > slash)) slash = bs;
+#endif
+        const int dir = slash ? (int)(slash - host + 1) : 0;
+        snprintf(out, sizeof out, "%.*s.sim-%s", dir, host, host + dir);
+    } else {
         snprintf(host, sizeof host, "%s/%s", C.root, rel);
         for (char *p = host + strlen(C.root) + 1; *p; p++)
             if (strchr("?*:\"<>|\\", *p)) *p = '_';
@@ -661,8 +694,9 @@ static void save_file(int i, const char *rel, fs_file_t *f) {
             *slash = '/';
         }
     }
-    SDL_IOStream *io = SDL_IOFromFile(host, "wb");
-    if (!io) { fprintf(stderr, "card: can't write %s: %s\n", host, SDL_GetError()); return; }
+    if (i < 0) snprintf(out, sizeof out, "%s", host);
+    SDL_IOStream *io = SDL_IOFromFile(out, "wb");
+    if (!io) { fprintf(stderr, "card: can't write %s: %s\n", out, SDL_GetError()); return; }
     uint8_t buf[SEC];
     uint64_t left = f->size;
     bool ok = f->size == 0 || fs_open(&sync_fs, f) == FS_OK;
@@ -673,8 +707,29 @@ static void save_file(int i, const char *rel, fs_file_t *f) {
         left -= n;
     }
     SDL_CloseIO(io);
+    if (i >= 0) {
+        file_io_close(i);                   // (Windows renames over no open file)
+        if (ok && !SDL_RenamePath(out, host)) {
+            fprintf(stderr, "card: can't put %s in place of %s: %s\n", out, host, SDL_GetError());
+            ok = false;
+        }
+        if (!ok) SDL_RemovePath(out);       // the original stays as it was
+    }
     if (ok) printf("card: %s /%s\n", i < 0 ? "made" : "wrote", rel);
     else fprintf(stderr, "card: /%s couldn't be read back from the volume\n", rel);
+}
+
+// a folder made on the volume (file.mkdir in Lua, fs_mkdir): made here too,
+// even while it's empty. One that's there already is left as it is.
+static void make_folder(const char *rel) {
+    char host[4096];
+    snprintf(host, sizeof host, "%s/%s", C.root, rel);
+    for (char *p = host + strlen(C.root) + 1; *p; p++)
+        if (strchr("?*:\"<>|\\", *p)) *p = '_';
+    SDL_PathInfo info;
+    if (SDL_GetPathInfo(host, &info)) return;
+    if (SDL_CreateDirectory(host)) printf("card: made /%s/\n", rel);
+    else fprintf(stderr, "card: can't make %s: %s\n", host, SDL_GetError());
 }
 
 static bool walk(const fs_file_t *dir, const char *prefix, int depth) {
@@ -687,13 +742,16 @@ static bool walk(const fs_file_t *dir, const char *prefix, int depth) {
         char rel[1024];
         snprintf(rel, sizeof rel, "%s%s%s", prefix, *prefix ? "/" : "", d->lname);
         if (e.is_dir) {
+            make_folder(rel);
             if (!walk(&e, rel, depth + 1)) ok = false;
             continue;
         }
-        const int i = original(e.first_clus, rel);
+        int i = original(e.first_clus, rel);
         if (i >= 0) {
             C.n[i].seen = true;
             if (C.n[i].size == e.size && !touched(&C.n[i])) continue;   // as it was (or written already)
+        } else if ((i = same_path(rel)) >= 0) {
+            C.n[i].seen = true;             // a new file in the place of one deleted: over it, not deleted after
         }
         save_file(i, rel, &e);
     }
@@ -701,7 +759,7 @@ static bool walk(const fs_file_t *dir, const char *prefix, int depth) {
     return ok && r == 0;
 }
 
-void card_sync(void) {
+void sim_card_sync(void) {
     if (C.mode != 1 || (!C.structural && !C.overlaid)) return;
     for (int i = 0; i < 8; i++)
         if (fh[i].io) { SDL_CloseIO(fh[i].io); fh[i].io = NULL; }
@@ -723,7 +781,7 @@ void card_sync(void) {
 }
 
 // ---- --open ------------------------------------------------------------------------------
-char *card_resolve_open(const char *open, const char **card) {
+char *sim_card_resolve_open(const char *open, const char **card) {
     static char card_dir[4096];
     char full[4096], top[4096], *out = malloc(4096);
     SDL_PathInfo info;

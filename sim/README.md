@@ -70,8 +70,8 @@ and model.c defines them:
 | `SIM_MAILBOX()` | the plugin publishes the screen kernel's mailbox | takes its sound bytes, if the sound changed |
 | `SIM_FAIL()` | after `fail()` reports which rule was broken | shows the red mark, updates the title, and handles `--strict` |
 | `SIM_END()` | the end of the session, before the exit | syncs the card, writes the WAV, and shows RESET's screen |
-| `SIM_MIDI(bytes, n, to_dev)` | the plugin sends MIDI to a computer, or (`to_dev`) to the MIDI device on the hub | calls `midi_send()`, which writes to the out port and `--midi-log` |
-| `SIM_EVENT(what, v)` | a script word that `host.c` doesn't recognize | passes the `sim*` words to `input_script()`, and returns false for any other |
+| `SIM_MIDI(bytes, n, to_dev)` | the plugin sends MIDI to a computer, or (`to_dev`) to the MIDI device on the hub | calls `sim_midi_send()`, which writes to the out port and `--midi-log` |
+| `SIM_EVENT(what, v)` | a script word that `host.c` doesn't recognize | passes the `sim*` words to `sim_input_script()`, and returns false for any other |
 
 ## What changed in test/ for the simulator
 
@@ -96,7 +96,11 @@ These notes are for merging with other work on `test/host`:
   markers as `test/run.sh`. `tools/new-plugin.py` writes a new plugin's
   tests into both files and leaves the examples out of both.
 - `test/host/include/pico/stdlib.h` now has `MIN` and `MAX`, and
-  `extern "C"` for C++ plugins, like the pico-sdk's header.
+  `extern "C"` for C++ plugins, like the pico-sdk's header. It takes
+  `uint` and the section macros (`__not_in_flash_func` and the like) from
+  `test/host/include/pico.h`, which emulator cores include by itself.
+- `test/host/plugin.cmake` reads `parrotcart_lua()`'s `HOME` as
+  `CVLUA_HOME`, so a Lua app runs here with the home it has on the cart.
 - `test/run.sh` has the `vdp` checks. Also, `PC_SCRIPT` and the other
   `PC_*` settings no longer carry over from one run to the next (sh keeps
   a function's `VAR=value` prefixes set after the call).
@@ -111,6 +115,35 @@ These notes are for merging with other work on `test/host`:
   writes each input to its note. The `usb` block in `test/run.sh` and
   `sim/test.sh` runs it with `test/usb/host.script` and `device.script`,
   and `sim/test.sh` runs it again with the `sim*` words.
+
+## Emulator plugins
+
+The emulator plugins (Game Boy, PC Engine, Master System, Vectrex) build
+here as they are, with their own `--vendor`, `--include` and `--define`.
+What that took:
+
+- The simulator's own functions are `sim_*` (`sim_psg_init`,
+  `sim_audio_write`, `sim_card_open` ...) and its options `sim_opt`, so
+  an emulator core's `psg_init` or `audio_write` is its own.
+- The SDK's `vdp.c`, which the console's model runs the lists with, is
+  built into the simulator with its names made `sim_*` too
+  (`CMakeLists.txt`), so an emulator's `vdp_init` and `vdp_run` don't
+  meet it. `sdkextra` has it again with its own names, for a plugin's
+  `canvas_*()` calls.
+- The simulator's files and the SDK's look in the SDK's folders before
+  the plugin's, so a plugin's `vdp.h` (SMS Plus has one) doesn't hide
+  midihello's from them. The plugin's files look in its folders first.
+- `include/` has `hardware/clocks.h`, and `watchdog_hw` and `sio_hw`
+  (`hardware/structs/`). The watchdog reads as on once
+  `watchdog_enable()` ran, and the pins read 0: there's no bus.
+- `pins.h` is made with `sdk/mkpins.py` at the configure step, as
+  `cvframes_use()` makes it, when Python 3 is there.
+- On macOS, `compat/macos/malloc.h` stands in for `<malloc.h>`.
+- A plugin's `__bss_end__`, where its RAM after `.bss` starts on the
+  cart, is `sim_free_ram` here, `SIM_FREE_RAM` (300 KB) bytes in
+  `extra.c`. The launch block's address isn't one on this computer, so a
+  plugin that runs up to it (`CVL_ADDR`) gives its own end as a define:
+  `--define 'GB_FREE_END=(__bss_end__ + SIM_FREE_RAM)'`.
 
 ## Phase 2: USB and MIDI
 
@@ -144,7 +177,7 @@ starts. Real MIDI inputs with `MIDI_IN` count as a MIDI device on the hub
 Headless tests can't press real keys, so the script's `sim*` words (the
 `SIM_EVENT` hook) push SDL events for keys, mouse motion, buttons and the
 wheel, and attach SDL virtual joysticks for pads. They go through
-`input_poll()` the same way a window's events do. In headless mode, the
+`sim_input_poll()` the same way a window's events do. In headless mode, the
 computer's pads are ignored (their drivers are off), and pad events work
 without focus.
 

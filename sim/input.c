@@ -1,7 +1,7 @@
 // input.c -- the desktop's keyboard, mouse and game pads, as what the
 // console and the cart's USB port would have plugged in.
 //
-// Every TV frame, input_poll() reads SDL's events and state and hands the
+// Every TV frame, sim_input_poll() reads SDL's events and state and hands the
 // models (model.c) what each device holds now:
 //
 //   the console's controller 1   the keyboard (arrows or WASD, Z and X,
@@ -28,7 +28,7 @@
 // keys (F1 help, F2, F5 RESET, F12 screenshot) and, outside the USB
 // keyboard role, Esc (quit).
 //
-// Headless, a script's sim* words (input_script) make these devices up:
+// Headless, a script's sim* words (sim_input_script) make these devices up:
 // keys and the mouse as SDL events, game pads as SDL's virtual ones. They
 // go through everything here as a window's would, for sim/test.sh.
 #include "sim.h"
@@ -49,14 +49,14 @@ static int role = ROLE_CONSOLE;
 static int last_key = -1;                   // the keypad key pressed last on the keyboard
 static int last_key2 = -1;                  // ...with Shift: controller 2's
 static uint8_t mouse_held, mouse_buttons;   // the mouse's buttons, by their events; and as last sent
-static bool scripted;                       // headless: the script made devices up (input_script)
+static bool scripted;                       // headless: the script made devices up (sim_input_script)
 
 static const char *const role_names[ROLE_COUNT] = {"controller", "USB pad 1", "USB keyboard and mouse"};
 static const char *const role_labels[ROLE_COUNT] = {"THE CONTROLLER", "USB PAD 1", "USB KEYBOARD AND MOUSE"};
 
-int input_role(void) { return role; }
-const char *input_role_name(void) { return role_names[role]; }
-const char *input_role_label(void) { return role_labels[role]; }
+int sim_input_role(void) { return role; }
+const char *sim_input_role_name(void) { return role_names[role]; }
+const char *sim_input_role_label(void) { return role_labels[role]; }
 
 // the USB keyboard and mouse let go of everything (the role changed, or the window lost the keys)
 static void usb_let_go(void) {
@@ -65,7 +65,7 @@ static void usb_let_go(void) {
     mouse_held = mouse_buttons = 0;
 }
 
-void input_set_role(int r) {
+void sim_input_set_role(int r) {
     if (role == ROLE_USB_KEYBOARD) usb_let_go();    // leaving it: nothing stays held
     role = r % ROLE_COUNT;
     if (win) SDL_SetWindowRelativeMouseMode(win, role == ROLE_USB_KEYBOARD);
@@ -104,7 +104,7 @@ static const char *kind_of(SDL_Gamepad *p) {
 }
 
 static void pad_added(SDL_JoystickID id) {
-    if (opt.headless && !SDL_IsJoystickVirtual(id)) return;    // headless: the script's pads only
+    if (sim_opt.headless && !SDL_IsJoystickVirtual(id)) return;    // headless: the script's pads only
     for (int i = 0; i < SLOTS; i++)
         if (slot[i] && SDL_GetGamepadID(slot[i]) == id) return;
     for (int i = 0; i < SLOTS; i++)
@@ -137,7 +137,7 @@ static void pad_removed(SDL_JoystickID id) {
         }
 }
 
-void input_init(void *window) {
+void sim_input_init(void *window) {
     win = window;
     pad_scan();
 }
@@ -235,7 +235,7 @@ static int whole(float *acc, float add) {
     return n;
 }
 
-void input_poll(sim_keys_t *k) {
+void sim_input_poll(sim_keys_t *k) {
     memset(k, 0, sizeof *k);
     SDL_Event e;
     static float mfx, mfy, mfw;             // the mouse's fractions of a count
@@ -286,7 +286,7 @@ void input_poll(sim_keys_t *k) {
             break;
         }
     }
-    if (opt.headless && !scripted) return;  // headless: the models have the script's own words
+    if (sim_opt.headless && !scripted) return;  // headless: the models have the script's own words
     const bool *ks = SDL_GetKeyboardState(NULL);
 
     // the console's controllers: the keyboard in its role (controller 2 on
@@ -332,15 +332,17 @@ void input_poll(sim_keys_t *k) {
         if (b & GP_DOWN || g->ly < -1024) *h |= WIRED_DOWN;
         if (b & GP_LEFT || g->lx < -1024) *h |= WIRED_LEFT;
         if (b & GP_RIGHT || g->lx > 1024) *h |= WIRED_RIGHT;
-        if (b & (GP_SOUTH | GP_WEST)) *h |= WIRED_FIRE_L;
-        if (b & (GP_EAST | GP_NORTH)) *h |= WIRED_FIRE_R;
-        if (*k < 0 && b & GP_MINUS) *k = WIRED_STAR;
-        if (*k < 0 && b & GP_PLUS) *k = WIRED_HASH;
+        // (as the cart's menu and cvinput.h take a USB pad: south and east the
+        // fire buttons, north the keypad's *, west its #; - and + are the pad's)
+        if (b & GP_SOUTH) *h |= WIRED_FIRE_L;
+        if (b & GP_EAST) *h |= WIRED_FIRE_R;
+        if (*k < 0 && b & GP_NORTH) *k = WIRED_STAR;
+        if (*k < 0 && b & GP_WEST) *k = WIRED_HASH;
     }
     // (headless, the script's joy= key= joy2= key2= have them, but for while a made-up pad is in)
     static int pads_had;
-    if (!opt.headless || console_pads || pads_had) model_console(held, key);
-    if (!opt.headless || console_pads > 1 || pads_had > 1) model_console2(held2, key2);
+    if (!sim_opt.headless || console_pads || pads_had) model_console(held, key);
+    if (!sim_opt.headless || console_pads > 1 || pads_had > 1) model_console2(held2, key2);
     pads_had = console_pads;
 
     // USB pads: the desktop's, pad 1 with the keyboard in its "USB pad" role
@@ -388,12 +390,12 @@ static SDL_Joystick *made_pad(const char *v, const char **rest) {
     return made_js[n - 1];
 }
 
-bool input_script(const char *what, const char *v) {
+bool sim_input_script(const char *what, const char *v) {
     scripted = true;
     if (!strcmp(what, "role")) {
         const int r = !strcmp(v, "controller") ? ROLE_CONSOLE : !strcmp(v, "pad") ? ROLE_USB_PAD : !strcmp(v, "keyboard") ? ROLE_USB_KEYBOARD : -1;
         if (r < 0) return false;
-        if (r != role) input_set_role(r);
+        if (r != role) sim_input_set_role(r);
     } else if (!strcmp(what, "key") || !strcmp(what, "keyup")) {
         push_key((SDL_Scancode)strtol(v, NULL, 16), what[3] != 'u');
     } else if (!strcmp(what, "mouse")) {
@@ -497,7 +499,7 @@ bool input_script(const char *what, const char *v) {
 }
 
 // for the menu's screen after RESET: any of these starts the plugin again
-bool input_start_pressed(void) {
+bool sim_input_start_pressed(void) {
     const bool *ks = SDL_GetKeyboardState(NULL);
     if (ks[SDL_SCANCODE_RETURN] || ks[SDL_SCANCODE_SPACE] || ks[SDL_SCANCODE_Z] || ks[SDL_SCANCODE_X]) return true;
     for (int i = 0; i < SLOTS; i++)

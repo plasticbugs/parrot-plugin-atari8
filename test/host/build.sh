@@ -1,12 +1,15 @@
 #!/bin/sh
 # test/host/build.sh PLUGIN_DIR OUT_BINARY [options] -- a plugin's own sources
-# built for the Mac against test/host/host.c (which see). Every .c in
-# PLUGIN_DIR is compiled as it is, its main() renamed, except files that
+# built for the Mac against test/host/host.c (which see). Every .c, .cpp and
+# .cc in PLUGIN_DIR is compiled as it is (C11, C++17), its main() renamed
+# (a C++ main is handed on as C by sim/cxxmain.cpp), except files that
 # talk to TinyUSB (#include "tusb.h"): host.c answers for those. The USB
 # features its cvcart_features() turns on (in PLUGIN_DIR/CMakeLists.txt, or
 # the one above it for src/) are the CVUSB_* switches of everything built
 # here: test/host/plugin.cmake reads them (so needs CMake), for the
-# simulator too. The SDK's optional parts (swzip.c, which a plugin adds to
+# simulator too, with the defines that change what a plugin does
+# (plugin.cmake's PLUGIN_SHARED_DEFINES: lib/dips's DIPS_NO_CREATE) wherever
+# the CMakeLists.txt gives them. The SDK's optional parts (swzip.c, which a plugin adds to
 # its CMake sources, and cvfont.c and cvedit.c, which cvfont_use() and
 # cvedit_use() add) are linked in when the plugin calls them.
 #
@@ -65,12 +68,25 @@ parts=$(cmake -DPLUGIN_DIR="$dir" -DPLUGIN_PARTS=1 -P "$kit/test/host/plugin.cma
 for f in $(printf '%s\n' "$parts" | sed -n 's/^src //p'); do srcs="$srcs$(files_of "$f")$nl"; done
 for d in $(printf '%s\n' "$parts" | sed -n 's/^inc //p'); do extra="$extra -I$d"; done
 [ -z "$features" ] || features=" $features"
+# (include/host_cvl.h first in every file: CVL_BLOCK is the models' launch
+# block here, not the cart's address)
 flags="-std=c11 -O1 -g -fsanitize=address,undefined -Wall -Wextra -Wno-missing-field-initializers
+  -include $kit/test/host/include/host_cvl.h
   -I$kit/test/host/include -I$dir$extra -I$kit/lib -I$sdk/sdk -I$sdk/midihello$features"
+# Unused functions are left out at the link, as on the cart (-Wl,--gc-sections
+# there): an emulator core's calls that the plugin never makes need no stubs.
+# On the Mac, an ELF section by name (__attribute__((section(".time_critical.x"))))
+# isn't a Mach-O one, so it's a plain "used" there, as in the simulator.
+# (The plugin's files only: build() below.)
+plugin_flags=
+case $(uname -s) in
+    Darwin) strip_unused=-Wl,-dead_strip; plugin_flags="-Dsection(x)=used" ;;
+    *) strip_unused=-Wl,--gc-sections; flags="$flags -ffunction-sections -fdata-sections" ;;
+esac
 
 # PLUGIN_DIR's .c files and --src's, then --vendor's, each once (a file of
 # PLUGIN_DIR named by --vendor too is built as someone else's)
-list=$( { for c in "$dir"/*.c; do [ -e "$c" ] && printf '%s\n' "$c"; done; printf '%s' "$srcs"; } | awk 'NF && !seen[$0]++')
+list=$( { for c in "$dir"/*.c "$dir"/*.cpp "$dir"/*.cc; do [ -e "$c" ] && printf '%s\n' "$c"; done; printf '%s' "$srcs"; } | awk 'NF && !seen[$0]++')
 vendor=$(printf '%s' "$vendor" | awk 'NF && !seen[$0]++')
 n=0
 # GCC's warnings as well, the ones Linux's builds give (GitHub's runners
@@ -85,14 +101,22 @@ if [ "$HOST_GCC" != none ] && ! is_gcc cc; then
         if command -v "$g" >/dev/null 2>&1 && is_gcc "$g"; then gcc_pass=$g; break; fi
     done
 fi
+# C++ the same, as C++17 (the simulator's), linked by c++ when there is any
+cxx_flags=$(printf '%s\n' "$flags" | sed 's/-std=c11/-std=c++17/')
+link=cc main_in_cxx=0
 build() {       # build FILE [more flags]: one of the plugin's files
-    case "$1" in *.c) ;; *) echo "test/host/build.sh: $1: C only here (the simulator builds C++ too)" >&2; exit 2 ;; esac
     c=$1; shift
+    case "$c" in
+        *.c) comp=cc f=$flags m=plugin_main ;;
+        *.cpp|*.cc) comp=${CXX:-c++} f=$cxx_flags m=plugin_main_cxx link=${CXX:-c++}
+            grep -q '^[[:space:]]*int[[:space:]][[:space:]]*main[[:space:]]*(' "$c" && main_in_cxx=1 ;;
+        *) echo "test/host/build.sh: $c: a .c, .cpp or .cc file, please" >&2; exit 2 ;;
+    esac
     n=$((n + 1))
     # shellcheck disable=SC2086
-    cc $flags "$@" -Dmain=plugin_main -c "$c" -o "$obj/plugin$n.o"
+    $comp $f $plugin_flags "$@" -Dmain=$m -c "$c" -o "$obj/plugin$n.o"
     # shellcheck disable=SC2086
-    [ -z "$gcc_pass" ] || [ "$1" = -w ] || "$gcc_pass" $flags "$@" -Dmain=plugin_main -S "$c" -o "$obj/gcc$n.s"
+    [ -z "$gcc_pass" ] || [ "$1" = -w ] || "$gcc_pass" $f $plugin_flags "$@" -Dmain=$m -S "$c" -o "$obj/gcc$n.s"
 }
 IFS=$nl
 for c in $list; do
@@ -105,6 +129,8 @@ for c in $vendor; do
     build "$c" -w -fno-sanitize=undefined
 done
 IFS=' 	'"$nl"
+# shellcheck disable=SC2086
+[ $main_in_cxx = 0 ] || $link $cxx_flags -c "$kit/sim/cxxmain.cpp" -o "$obj/cxxmain.o"
 # shellcheck disable=SC2086
 cc $flags -Dcvs_update=sdk_cvs_update -c "$sdk/sdk/cvscreen.c" -o "$obj/cvscreen.o"
 # the SDK's parts a plugin adds to its sources when it uses them (swzip.c;
@@ -119,5 +145,13 @@ done
 ar rcs "$obj/libsdkextra.a" "$obj"/*.lib.o
 rm -f "$obj"/*.lib.o
 # shellcheck disable=SC2086
-cc $flags "$kit/test/host/host.c" "$kit/test/host/tms9918.c" "$sdk/midihello/vdp.c" "$sdk/sdplayer/fsro.c" \
-    "$sdk/sdk/cvusb_keys.c" "$sdk/sdk/cvusb_midi.c" "$sdk/sdk/cvscale.c" "$obj"/*.o "$obj/libsdkextra.a" -lz -lm -o "$out"
+cc $flags -c "$kit/test/host/host.c" -o "$obj/host.o.lib"
+# shellcheck disable=SC2086
+# (NET: the SDK's cvnet.c as it is, with its own SHA-256 in place of the
+# RP2350's; the adapter's serial port is host.c's. PICO_UF2: cvpico.c as it
+# is; the drives on the hub are host.c's)
+for f in "$kit/test/host/tms9918.c" "$sdk/midihello/vdp.c" "$sdk/sdplayer/fsro.c" "$sdk/sdk/cvusb_keys.c" "$sdk/sdk/cvusb_midi.c" "$sdk/sdk/cvmidiq.c" "$sdk/sdk/cvscale.c" "$sdk/sdk/cvnet.c" "$sdk/sdk/cvpico.c"; do
+    cc $flags -c "$f" -o "$obj/$(basename "$f" .c).o.lib"
+done
+# shellcheck disable=SC2086
+$link -g -fsanitize=address,undefined "$obj"/*.o.lib "$obj"/*.o "$obj/libsdkextra.a" -lz -lm $strip_unused -o "$out"

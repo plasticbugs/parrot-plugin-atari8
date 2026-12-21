@@ -46,14 +46,14 @@ static void wav_header(void) {
     fseek(wav, 0, SEEK_END);
 }
 
-void audio_open(void) {
-    psg_init(&psg, SIM_RATE);
-    if (opt.wav) {
-        wav = fopen(opt.wav, "wb");
-        if (!wav) { perror(opt.wav); exit(2); }
+void sim_audio_open(void) {
+    sim_psg_init(&psg, SIM_RATE);
+    if (sim_opt.wav) {
+        wav = fopen(sim_opt.wav, "wb");
+        if (!wav) { perror(sim_opt.wav); exit(2); }
         wav_header();
     }
-    if (opt.mute || !SDL_WasInit(SDL_INIT_AUDIO)) return;
+    if (sim_opt.mute || !SDL_WasInit(SDL_INIT_AUDIO)) return;
     const SDL_AudioSpec spec = {SDL_AUDIO_S16, 1, SIM_RATE};
     stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, NULL, NULL);
     if (!stream) {
@@ -63,9 +63,9 @@ void audio_open(void) {
     SDL_ResumeAudioStreamDevice(stream);
 }
 
-void audio_write(double t_us, uint8_t b) {
+void sim_audio_write(double t_us, uint8_t b) {
     if (qt - qh == QUEUE) {                 // (a plugin that floods the chip: now, then)
-        psg_write(&psg, q[qh % QUEUE].b);
+        sim_psg_write(&psg, q[qh % QUEUE].b);
         qh++;
     }
     q[qt % QUEUE].t = t_us;
@@ -83,13 +83,13 @@ static void render(double start_us, int n) {
         if (qh != qt) {
             const double at = (q[qh % QUEUE].t - start_us) / step;
             if (at < made + 1) {
-                psg_write(&psg, q[qh % QUEUE].b);
+                sim_psg_write(&psg, q[qh % QUEUE].b);
                 qh++;
                 continue;
             }
             if (at < upto) upto = (int)at;
         }
-        psg_render(&psg, buf + made, upto - made);
+        sim_psg_render(&psg, buf + made, upto - made);
         made = upto;
     }
     if (wav) {
@@ -97,12 +97,12 @@ static void render(double start_us, int n) {
         wav_bytes += (uint32_t)n * 2;
     }
     if (stream) {
-        if (opt.headless) SDL_ClearAudioStream(stream);   // the dummy device: nobody listens
+        if (sim_opt.headless) SDL_ClearAudioStream(stream);   // the dummy device: nobody listens
         else SDL_PutAudioStreamData(stream, buf, n * 2);
     }
 }
 
-void audio_frame(uint64_t t_us) {
+void sim_audio_frame(uint64_t t_us) {
     // sample k is at k / SIM_RATE seconds of console time
     const int64_t upto = (int64_t)((double)t_us * SIM_RATE / 1e6);
     while (samples < upto) {                // (in pieces: the gap before a slow start is long)
@@ -112,14 +112,14 @@ void audio_frame(uint64_t t_us) {
     }
 }
 
-bool audio_live(void) { return stream && !opt.headless; }
+bool sim_audio_live(void) { return stream && !sim_opt.headless; }
 
-void audio_pace(void) {
+void sim_audio_pace(void) {
     const int ahead = (int)(AHEAD_FRAMES * SIM_RATE / 59.94) * 2;
     while (SDL_GetAudioStreamQueued(stream) > ahead) SDL_Delay(1);
 }
 
-void audio_close(void) {
+void sim_audio_close(void) {
     if (wav) {
         wav_header();
         fclose(wav);

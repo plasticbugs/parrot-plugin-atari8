@@ -30,7 +30,7 @@
 #                                or with OWN_TUSB_CONFIG the plugin's own
 #                                (host, HID); USES usb-host
 #   cvcart_features(myplugin [PADS] [KEYBOARD] [MOUSE] [MIDI_IN] [MIDI_OUT]
-#                   [PSRAM] [CARD])
+#                   [MIDI_TIMED] [NET] [PICO_UF2] [PSRAM] [CARD])
 #                                what the plugin uses, each a switch, before
 #                                cvcart_plugin(): the USB ones are cvusb.h
 #                                (instead of cvpad_use), PSRAM cvpsram_use,
@@ -114,8 +114,10 @@ set(CVUSB_OPTIMIZE "-Os" CACHE STRING "the USB code's optimisation (core 0 only)
 # cvpad_use() and cvcart_features(... PADS) build these, and TinyUSB's
 # sources, with CVUSB_OPTIMIZE. A plugin that names them itself (flags of
 # its own, a test build) uses ${CVPAD_SOURCES} instead of a list of its own,
-# which the next SDK's new file would leave behind.
-set(CVPAD_SOURCES ${CVSDK_DIR}/cvpad.c ${CVSDK_DIR}/swpro.c ${CVSDK_DIR}/sw2pro.c ${CVSDK_DIR}/cvpadtab.c
+# which the next SDK's new file would leave behind. (sw2pro.c isn't one of
+# them: a plugin reads the Switch 2 Pro through the firmware's pad table,
+# cvpad_switches() below.)
+set(CVPAD_SOURCES ${CVSDK_DIR}/cvpad.c ${CVSDK_DIR}/swpro.c ${CVSDK_DIR}/cvpadtab.c
     ${CVSDK_DIR}/hidpad.c ${CVSDK_DIR}/xinput.c)
 
 # cvusb_small(TARGET source...): CVUSB_OPTIMIZE for TinyUSB's sources and these
@@ -248,17 +250,39 @@ function(cvpsram_use TARGET)
     target_link_libraries(${TARGET} pico_stdlib hardware_clocks hardware_xip_cache)
 endfunction()
 
+# The pads a plugin's build has (cvpad.h): two slots; no Switch 2 Pro driver
+# of its own (sw2pro.c: firmware 1.17 and later reads that pad through its
+# pad table, so a plugin needs 1.17 for it); room for five Xbox interfaces,
+# a wireless receiver's four and one more pad. ONE_PAD: one slot, for a game
+# that only ever takes one controller (the five interfaces still: a wired
+# Xbox pad beside a receiver can have the slot). ALL_DRIVERS: the pads as
+# the firmware has them (sw2pro.c, six Xbox interfaces): Pad Test.
+function(cvpad_switches TARGET ONE_PAD ALL_DRIVERS)
+    if (ONE_PAD)
+        target_compile_definitions(${TARGET} PRIVATE CVPAD_MAX=1)
+    endif()
+    if (NOT ALL_DRIVERS)
+        target_compile_definitions(${TARGET} PRIVATE CVPAD_S2=0 CVPAD_XI_MAX=5)
+    endif()
+endfunction()
+
+# cvpad_use(TARGET [OWN_TUSB_CONFIG] [ONE_PAD] [ALL_DRIVERS]): the pads
+# without cvusb (cvpad_switches() above has ONE_PAD and ALL_DRIVERS)
 function(cvpad_use TARGET)
-    cmake_parse_arguments(P "OWN_TUSB_CONFIG" "" "" ${ARGN})
+    cmake_parse_arguments(P "OWN_TUSB_CONFIG;ONE_PAD;ALL_DRIVERS" "" "" ${ARGN})
     get_target_property(features ${TARGET} CVCART_FEATURES)
     if (features MATCHES "PADS|KEYBOARD|MOUSE|MIDI")
         message(FATAL_ERROR "cvpad_use(${TARGET}) with cvcart_features()'s USB features: PADS there takes its place")
     endif()
     target_sources(${TARGET} PRIVATE ${CVPAD_SOURCES})
+    if (P_ALL_DRIVERS)
+        target_sources(${TARGET} PRIVATE ${CVSDK_DIR}/sw2pro.c)
+    endif()
+    cvpad_switches(${TARGET} "${P_ONE_PAD}" "${P_ALL_DRIVERS}")
     # the pad table's reader (cvpadtab.h) for size: it runs a report a
     # millisecond at most, and a no_flash plugin's code is its RAM
     set_source_files_properties(${CVSDK_DIR}/cvpadtab.c TARGET_DIRECTORY ${TARGET} PROPERTIES COMPILE_OPTIONS -Os)
-    cvusb_small(${TARGET} ${CVPAD_SOURCES} ${CVSDK_REVC}/midihello/tinyusb_fix/hub.c)
+    cvusb_small(${TARGET} ${CVPAD_SOURCES} ${CVSDK_DIR}/sw2pro.c ${CVSDK_REVC}/midihello/tinyusb_fix/hub.c)
     if (NOT CVPAD_TINYUSB_VENDORED)
         # the pico-sdk's TinyUSB 0.18 (no cvpad_tinyusb.cmake): its hub
         # driver asks for the hub descriptor with wValue 0, which a VIA
@@ -278,7 +302,17 @@ endfunction()
 # cvcart_features(TARGET feature ...): the switches (cvusb.h has the USB ones).
 #
 #   PADS KEYBOARD MOUSE MIDI_IN    the USB port a host (usb-host)
+#   ONE_PAD                        with PADS: one pad slot, for a game that
+#                                  only ever takes one controller (cvpad.h)
 #   MIDI_OUT                       the USB port a MIDI device on a computer (usb-device)
+#   MIDI_TIMED                     with MIDI_IN or MIDI_OUT: MIDI sent at its stamp
+#                                  plus a lead, from a 1 ms timer (cvusb.h, cvmidiq.h)
+#   NET                            Wi-Fi through a Parrot Wi-Fi adapter on the
+#                                  hub (cvnet.h): the USB port a host (usb-host);
+#                                  with CARD, cvnet_get_file()
+#   PICO_UF2                       a UF2 onto a Pico 2 in its USB bootloader on
+#                                  the hub (cvpico.h): the USB port a host
+#                                  (usb-host), with TinyUSB's drive host
 #   PSRAM                          the 8 MB PSRAM: cvpsram_use (psram)
 #   CARD                           the SD card: cvsd_use
 #
@@ -288,11 +322,17 @@ endfunction()
 # set here. Call it before cvcart_plugin(), which adds the USES it sets to
 # its own. It takes the place of cvpad_use() (the two can't be together).
 function(cvcart_features TARGET)
-    set(known PADS KEYBOARD MOUSE MIDI_IN MIDI_OUT PSRAM CARD)
+    set(known PADS ONE_PAD KEYBOARD MOUSE MIDI_IN MIDI_OUT MIDI_TIMED NET PICO_UF2 PSRAM CARD)
     cmake_parse_arguments(F "${known}" "" "" ${ARGN})
     if (F_UNPARSED_ARGUMENTS)
         string(REPLACE ";" " " known_s "${known}")
         message(FATAL_ERROR "cvcart_features(${TARGET}): ${F_UNPARSED_ARGUMENTS}? The features are ${known_s}")
+    endif()
+    if (F_ONE_PAD AND NOT F_PADS)
+        message(FATAL_ERROR "cvcart_features(${TARGET}): ONE_PAD is the number of PADS' slots, so it comes with PADS")
+    endif()
+    if (F_MIDI_TIMED AND NOT (F_MIDI_IN OR F_MIDI_OUT))
+        message(FATAL_ERROR "cvcart_features(${TARGET}): MIDI_TIMED times the MIDI that goes out, so it comes with MIDI_IN or MIDI_OUT")
     endif()
     get_target_property(done ${TARGET} CVCART_PLUGIN)
     if (done)
@@ -311,7 +351,7 @@ function(cvcart_features TARGET)
         endif()
     endforeach()
     set_property(TARGET ${TARGET} PROPERTY CVCART_FEATURES "${features};")
-    if (F_PADS OR F_KEYBOARD OR F_MOUSE OR F_MIDI_IN)
+    if (F_PADS OR F_KEYBOARD OR F_MOUSE OR F_MIDI_IN OR F_NET OR F_PICO_UF2)
         list(APPEND uses usb-host)
     endif()
     if (F_MIDI_OUT)
@@ -324,7 +364,7 @@ function(cvcart_features TARGET)
     if (F_CARD)
         cvsd_use(${TARGET})
     endif()
-    if (F_PADS OR F_KEYBOARD OR F_MOUSE OR F_MIDI_IN OR F_MIDI_OUT)
+    if (F_PADS OR F_KEYBOARD OR F_MOUSE OR F_MIDI_IN OR F_MIDI_OUT OR F_NET OR F_PICO_UF2)
         if (NOT CVPAD_TINYUSB_VENDORED)
             message(FATAL_ERROR "cvcart_features(${TARGET}): the USB features need the SDK's TinyUSB: "
                 "include(.../sdk/cvpad_tinyusb.cmake) before pico_sdk_import.cmake")
@@ -334,7 +374,7 @@ function(cvcart_features TARGET)
             message(FATAL_ERROR "cvcart_features(${TARGET}): with cvpad_use() too; PADS takes its place")
         endif()
         list(APPEND usb_src ${CVSDK_DIR}/cvusb.c)
-        foreach (f PADS KEYBOARD MOUSE MIDI_IN MIDI_OUT)
+        foreach (f PADS KEYBOARD MOUSE MIDI_IN MIDI_OUT NET PICO_UF2)
             if (F_${f})
                 target_compile_definitions(${TARGET} PRIVATE CVUSB_${f}=1)
             endif()
@@ -342,6 +382,7 @@ function(cvcart_features TARGET)
         if (F_PADS)
             list(APPEND usb_src ${CVPAD_SOURCES})
             target_compile_definitions(${TARGET} PRIVATE CVUSB=1)    # cvpad.c's hooks for cvusb.c
+            cvpad_switches(${TARGET} "${F_ONE_PAD}" "")
             set_source_files_properties(${CVSDK_DIR}/cvpadtab.c TARGET_DIRECTORY ${TARGET} PROPERTIES COMPILE_OPTIONS -Os)
         endif()
         if (F_KEYBOARD OR F_MOUSE)
@@ -356,12 +397,30 @@ function(cvcart_features TARGET)
         if (F_MIDI_IN OR F_MIDI_OUT)
             list(APPEND usb_src ${CVSDK_DIR}/cvusb_midi.c)
         endif()
+        if (F_MIDI_TIMED)
+            list(APPEND usb_src ${CVSDK_DIR}/cvmidiq.c)
+            target_compile_definitions(${TARGET} PRIVATE CVUSB_MIDI_TIMED=1)
+        endif()
+        if (F_NET)
+            # the adapter's serial port (cvusb_net.c) and its protocol
+            # (cvnet.c), with the RP2350's SHA-256 block for the downloads
+            list(APPEND usb_src ${CVSDK_DIR}/cvusb_net.c ${CVSDK_DIR}/cvnet.c)
+            target_compile_definitions(${TARGET} PRIVATE CVNET_HW_SHA=1)
+            if (F_CARD)
+                target_compile_definitions(${TARGET} PRIVATE CVNET_CARD=1)
+            endif()
+            target_link_libraries(${TARGET} pico_sha256)
+        endif()
+        if (F_PICO_UF2)
+            # the drives on the hub (cvusb_pico.c) and the UF2 writer (cvpico.c)
+            list(APPEND usb_src ${CVSDK_DIR}/cvusb_pico.c ${CVSDK_DIR}/cvpico.c)
+        endif()
         target_sources(${TARGET} PRIVATE ${usb_src})
         cvusb_small(${TARGET} ${usb_src})
         target_include_directories(${TARGET} BEFORE PRIVATE ${CVSDK_DIR}/cvusb_tusb)
         target_include_directories(${TARGET} PRIVATE ${CVSDK_DIR})
         target_link_libraries(${TARGET} pico_stdlib hardware_timer)
-        if (F_PADS OR F_KEYBOARD OR F_MOUSE OR F_MIDI_IN)
+        if (F_PADS OR F_KEYBOARD OR F_MOUSE OR F_MIDI_IN OR F_NET OR F_PICO_UF2)
             target_link_libraries(${TARGET} tinyusb_host)
         endif()
         if (F_MIDI_OUT)

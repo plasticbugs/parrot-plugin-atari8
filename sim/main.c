@@ -41,7 +41,7 @@ const char *__asan_default_options(void) { return "detect_leaks=0"; }
 #define TV_X 12                             // (MAME's ColecoVision has the same sides)
 #define TV_Y 24
 
-sim_opts_t opt;
+sim_opts_t sim_opt;
 static char **args;
 static SDL_Window *window;
 static SDL_Renderer *renderer;
@@ -146,58 +146,58 @@ static long number(const char *opt_name, const char *v, long lo, long hi) {
 }
 
 static void parse(int argc, char **argv) {
-    opt.scale = 3;
-    opt.end_us = -2;                        // (not given)
+    sim_opt.scale = 3;
+    sim_opt.end_us = -2;                        // (not given)
     for (int i = 1; i < argc; i++) {
         const char *a = argv[i];
         if (!strcmp(a, "--help") || !strcmp(a, "-h")) { usage(stdout); exit(0); }
-        else if (!strcmp(a, "--card")) opt.card = need(argc, argv, &i);
-        else if (!strcmp(a, "--open")) opt.open = need(argc, argv, &i);
-        else if (!strcmp(a, "--id")) opt.id = need(argc, argv, &i);
+        else if (!strcmp(a, "--card")) sim_opt.card = need(argc, argv, &i);
+        else if (!strcmp(a, "--open")) sim_opt.open = need(argc, argv, &i);
+        else if (!strcmp(a, "--id")) sim_opt.id = need(argc, argv, &i);
         else if (!strcmp(a, "--need")) {
             int k = 0;
-            while (k < 4 && opt.need[k]) k++;
+            while (k < 4 && sim_opt.need[k]) k++;
             if (k == 4) { fprintf(stderr, "--need: 4 at most\n"); exit(2); }
-            opt.need[k] = need(argc, argv, &i);
+            sim_opt.need[k] = need(argc, argv, &i);
         }
-        else if (!strcmp(a, "--no-launch")) opt.no_launch = true;
-        else if (!strcmp(a, "--name")) opt.name = need(argc, argv, &i);
-        else if (!strcmp(a, "--scale")) opt.scale = (int)number(a, need(argc, argv, &i), 1, 16);
-        else if (!strcmp(a, "--tv")) opt.tv = true;
-        else if (!strcmp(a, "--mute")) opt.mute = true;
-        else if (!strcmp(a, "--strict")) opt.strict = true;
-        else if (!strcmp(a, "--shots")) opt.shots = need(argc, argv, &i);
-        else if (!strcmp(a, "--out")) opt.out = need(argc, argv, &i);
-        else if (!strcmp(a, "--lists")) opt.lists = true;
-        else if (!strcmp(a, "--no-psram")) opt.no_psram = true;
-        else if (!strcmp(a, "--headless")) opt.headless = true;
-        else if (!strcmp(a, "--frames")) opt.end_us = number(a, need(argc, argv, &i), 1, 100000000) * 16683;
-        else if (!strcmp(a, "--ms")) opt.end_us = number(a, need(argc, argv, &i), 1, 2000000000) * 1000;
-        else if (!strcmp(a, "--script")) opt.script = need(argc, argv, &i);
-        else if (!strcmp(a, "--shot")) opt.shot = need(argc, argv, &i);
-        else if (!strcmp(a, "--wav")) opt.wav = need(argc, argv, &i);
+        else if (!strcmp(a, "--no-launch")) sim_opt.no_launch = true;
+        else if (!strcmp(a, "--name")) sim_opt.name = need(argc, argv, &i);
+        else if (!strcmp(a, "--scale")) sim_opt.scale = (int)number(a, need(argc, argv, &i), 1, 16);
+        else if (!strcmp(a, "--tv")) sim_opt.tv = true;
+        else if (!strcmp(a, "--mute")) sim_opt.mute = true;
+        else if (!strcmp(a, "--strict")) sim_opt.strict = true;
+        else if (!strcmp(a, "--shots")) sim_opt.shots = need(argc, argv, &i);
+        else if (!strcmp(a, "--out")) sim_opt.out = need(argc, argv, &i);
+        else if (!strcmp(a, "--lists")) sim_opt.lists = true;
+        else if (!strcmp(a, "--no-psram")) sim_opt.no_psram = true;
+        else if (!strcmp(a, "--headless")) sim_opt.headless = true;
+        else if (!strcmp(a, "--frames")) sim_opt.end_us = number(a, need(argc, argv, &i), 1, 100000000) * 16683;
+        else if (!strcmp(a, "--ms")) sim_opt.end_us = number(a, need(argc, argv, &i), 1, 2000000000) * 1000;
+        else if (!strcmp(a, "--script")) sim_opt.script = need(argc, argv, &i);
+        else if (!strcmp(a, "--shot")) sim_opt.shot = need(argc, argv, &i);
+        else if (!strcmp(a, "--wav")) sim_opt.wav = need(argc, argv, &i);
         else if (!strcmp(a, "--usb")) {
             const char *v = need(argc, argv, &i);
-            if (!strcmp(v, "device")) opt.usb = USB_DEVICE;
-            else if (!strcmp(v, "host")) opt.usb = USB_HOST;
-            else if (!strcmp(v, "ask")) opt.usb = USB_ASK;
+            if (!strcmp(v, "device")) sim_opt.usb = USB_DEVICE;
+            else if (!strcmp(v, "host")) sim_opt.usb = USB_HOST;
+            else if (!strcmp(v, "ask")) sim_opt.usb = USB_ASK;
             else { fprintf(stderr, "--usb: device, host or ask\n"); exit(2); }
         }
-        else if (!strcmp(a, "--midi-in")) opt.midi_in = need(argc, argv, &i);
-        else if (!strcmp(a, "--midi-out")) opt.midi_out = need(argc, argv, &i);
-        else if (!strcmp(a, "--midi-log")) opt.midi_log = need(argc, argv, &i);
+        else if (!strcmp(a, "--midi-in")) sim_opt.midi_in = need(argc, argv, &i);
+        else if (!strcmp(a, "--midi-out")) sim_opt.midi_out = need(argc, argv, &i);
+        else if (!strcmp(a, "--midi-log")) sim_opt.midi_log = need(argc, argv, &i);
         else if (!strcmp(a, "--midi-list")) midi_list_only = true;
         else { fprintf(stderr, "what is %s? (--help)\n", a); exit(2); }
     }
-    if (opt.end_us == -2) opt.end_us = opt.headless ? 600 * 16683 : -1;
-    if (opt.headless) {
-        opt.lists = true;
-        opt.mute = false;                   // (the dummy driver: nothing is heard)
+    if (sim_opt.end_us == -2) sim_opt.end_us = sim_opt.headless ? 600 * 16683 : -1;
+    if (sim_opt.headless) {
+        sim_opt.lists = true;
+        sim_opt.mute = false;                   // (the dummy driver: nothing is heard)
     }
-    if (!opt.shots) opt.shots = ".";
+    if (!sim_opt.shots) sim_opt.shots = ".";
     static char id[] = SIM_PLUGIN_ID, name[] = SIM_PLUGIN_NAME;   // (CMakeLists.txt)
-    if (!opt.name) opt.name = name[0] ? name : "Parrot Cart plugin";
-    if (!opt.id && id[0]) opt.id = id;
+    if (!sim_opt.name) sim_opt.name = name[0] ? name : "Parrot Cart plugin";
+    if (!sim_opt.id && id[0]) sim_opt.id = id;
 }
 
 // ---- the window ------------------------------------------------------------------------------
@@ -206,8 +206,8 @@ static uint32_t rgb(int c) { return (uint32_t)vdp_rgb[c & 15][0] << 16 | (uint32
 static void present(uint8_t pic[SIM_H][SIM_W], uint8_t backdrop) {
     static uint32_t px[TV_H * TV_W];
     if (!renderer) return;
-    const int w = opt.tv ? TV_W : SIM_W, h = opt.tv ? TV_H : SIM_H, x0 = opt.tv ? TV_X : 0, y0 = opt.tv ? TV_Y : 0;
-    if (opt.tv)
+    const int w = sim_opt.tv ? TV_W : SIM_W, h = sim_opt.tv ? TV_H : SIM_H, x0 = sim_opt.tv ? TV_X : 0, y0 = sim_opt.tv ? TV_Y : 0;
+    if (sim_opt.tv)
         for (int i = 0; i < TV_W * TV_H; i++) px[i] = rgb(backdrop);
     for (int y = 0; y < SIM_H; y++)
         for (int x = 0; x < SIM_W; x++) px[(y + y0) * w + x + x0] = rgb(pic[y][x]);
@@ -217,7 +217,7 @@ static void present(uint8_t pic[SIM_H][SIM_W], uint8_t backdrop) {
     SDL_RenderTexture(renderer, texture, NULL, NULL);
     if (mark_frames > 0) {                  // a rule broken lately: a red mark in the corner
         mark_frames--;
-        const float lw = opt.tv ? 320.0f : (float)SIM_W;
+        const float lw = sim_opt.tv ? 320.0f : (float)SIM_W;
         const SDL_FRect r = {lw - 10, 2, 8, 8};
         SDL_SetRenderDrawColor(renderer, 252, 85, 84, 255);
         SDL_RenderFillRect(renderer, &r);
@@ -225,8 +225,8 @@ static void present(uint8_t pic[SIM_H][SIM_W], uint8_t backdrop) {
     if (label_frames > 0) {                 // the keyboard's role, for a moment after it changes
         label_frames--;
         char t[64];
-        snprintf(t, sizeof t, "F2 KEYS: %s", input_role_label());
-        const float lh = opt.tv ? 240.0f : (float)SIM_H;
+        snprintf(t, sizeof t, "F2 KEYS: %s", sim_input_role_label());
+        const float lh = sim_opt.tv ? 240.0f : (float)SIM_H;
         const SDL_FRect r = {0, lh - 11, 8.0f * (float)strlen(t) + 4, 11};
         SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
         SDL_RenderFillRect(renderer, &r);
@@ -238,40 +238,40 @@ static void present(uint8_t pic[SIM_H][SIM_W], uint8_t backdrop) {
 }
 
 static void set_title(void) {
-    if (!window || (shown_fails == fails_seen && shown_role == input_role())) return;
+    if (!window || (shown_fails == fails_seen && shown_role == sim_input_role())) return;
     shown_fails = fails_seen;
-    shown_role = input_role();
+    shown_role = sim_input_role();
     char t[512];
     if (fails_seen)
-        snprintf(t, sizeof t, "%s - keys: %s (F2) - %d problem%s (see the terminal) - F1 help", opt.name, input_role_name(),
+        snprintf(t, sizeof t, "%s - keys: %s (F2) - %d problem%s (see the terminal) - F1 help", sim_opt.name, sim_input_role_name(),
                  fails_seen, fails_seen == 1 ? "" : "s");
-    else snprintf(t, sizeof t, "%s - keys: %s (F2) - F1 help", opt.name, input_role_name());
+    else snprintf(t, sizeof t, "%s - keys: %s (F2) - F1 help", sim_opt.name, sim_input_role_name());
     SDL_SetWindowTitle(window, t);
 }
 
 static void video_open(void) {
-    const int lw = opt.tv ? 320 : SIM_W, lh = opt.tv ? 240 : SIM_H;
-    int scale = opt.headless ? 1 : opt.scale;
+    const int lw = sim_opt.tv ? 320 : SIM_W, lh = sim_opt.tv ? 240 : SIM_H;
+    int scale = sim_opt.headless ? 1 : sim_opt.scale;
     SDL_Rect usable;
-    if (!opt.headless && SDL_GetDisplayUsableBounds(SDL_GetPrimaryDisplay(), &usable))
+    if (!sim_opt.headless && SDL_GetDisplayUsableBounds(SDL_GetPrimaryDisplay(), &usable))
         while (scale > 1 && (lw * scale > usable.w || lh * scale + 40 > usable.h)) scale--;
-    const SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | (opt.headless ? SDL_WINDOW_HIDDEN : 0);
-    window = SDL_CreateWindow(opt.name, lw * scale, lh * scale, flags);
+    const SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | (sim_opt.headless ? SDL_WINDOW_HIDDEN : 0);
+    window = SDL_CreateWindow(sim_opt.name, lw * scale, lh * scale, flags);
     if (window) renderer = SDL_CreateRenderer(window, NULL);
     if (renderer) texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_XRGB8888, SDL_TEXTUREACCESS_STREAMING,
-                                              opt.tv ? TV_W : SIM_W, opt.tv ? TV_H : SIM_H);
+                                              sim_opt.tv ? TV_W : SIM_W, sim_opt.tv ? TV_H : SIM_H);
     if (!texture) {
         fprintf(stderr, "no window: %s\n", SDL_GetError());
-        if (!opt.headless) exit(2);
+        if (!sim_opt.headless) exit(2);
         renderer = NULL;
         return;
     }
 #if SDL_VERSION_ATLEAST(3, 4, 0)
-    SDL_SetTextureScaleMode(texture, opt.tv ? SDL_SCALEMODE_PIXELART : SDL_SCALEMODE_NEAREST);
+    SDL_SetTextureScaleMode(texture, sim_opt.tv ? SDL_SCALEMODE_PIXELART : SDL_SCALEMODE_NEAREST);
 #else
-    SDL_SetTextureScaleMode(texture, opt.tv ? SDL_SCALEMODE_LINEAR : SDL_SCALEMODE_NEAREST);
+    SDL_SetTextureScaleMode(texture, sim_opt.tv ? SDL_SCALEMODE_LINEAR : SDL_SCALEMODE_NEAREST);
 #endif
-    SDL_SetRenderLogicalPresentation(renderer, lw, lh, opt.tv ? SDL_LOGICAL_PRESENTATION_LETTERBOX : SDL_LOGICAL_PRESENTATION_INTEGER_SCALE);
+    SDL_SetRenderLogicalPresentation(renderer, lw, lh, sim_opt.tv ? SDL_LOGICAL_PRESENTATION_LETTERBOX : SDL_LOGICAL_PRESENTATION_INTEGER_SCALE);
     shown_fails = -1;
     set_title();
 }
@@ -290,7 +290,7 @@ static void screenshot(void) {
     char path[4096];
     for (int n = 1; n < 10000; n++) {
         SDL_PathInfo info;
-        snprintf(path, sizeof path, "%s/screenshot-%d.png", opt.shots, n);
+        snprintf(path, sizeof path, "%s/screenshot-%d.png", sim_opt.shots, n);
         if (!SDL_GetPathInfo(path, &info)) break;
     }
     model_picture(pic);
@@ -302,33 +302,33 @@ void sim_on_frame(uint64_t t_us) {
     static uint8_t pic[SIM_H][SIM_W];
     if (ending) return;
     frames++;
-    audio_frame(t_us);
-    midi_poll();
+    sim_audio_frame(t_us);
+    sim_midi_poll();
     if (strict_stop) {
         printf("--strict: stopped at the first broken rule, %.0f ms in\n", (double)t_us / 1e3);
         model_end();
     }
-    if (opt.headless) {
+    if (sim_opt.headless) {
         if (window) {
             sim_keys_t k;
-            input_poll(&k);                 // the script's made-up devices (sim* words), if any
+            sim_input_poll(&k);                 // the script's made-up devices (sim* words), if any
             if (k.quit) { quitting = true; model_end(); }
             model_picture(pic);
             present(pic, model_backdrop());
         }
-        if (midi_ports_open()) pace_wall();     // MIDI with the world: at the console's own speed
+        if (sim_midi_ports_open()) pace_wall();     // MIDI with the world: at the console's own speed
         return;
     }
     model_picture(pic);
     present(pic, model_backdrop());
     sim_keys_t k;
-    input_poll(&k);
+    sim_input_poll(&k);
     if (k.help) {
         printf("%s", KEYS);
-        if (midi_summary()[0]) printf("%s\n", midi_summary());
+        if (sim_midi_summary()[0]) printf("%s\n", sim_midi_summary());
     }
     if (k.role_next) {
-        input_set_role(input_role() + 1);
+        sim_input_set_role(sim_input_role() + 1);
         label_frames = 180;
     }
     if (k.shot) screenshot();
@@ -338,7 +338,7 @@ void sim_on_frame(uint64_t t_us) {
         model_end();
     }
     set_title();
-    if (audio_live()) audio_pace();
+    if (sim_audio_live()) sim_audio_pace();
     else pace_wall();
 }
 
@@ -349,13 +349,13 @@ bool sim_on_event(const char *what, const char *v) {
         fprintf(stderr, "PC_SCRIPT: %s= needs SDL's dummy video, and there is none here\n", what);
         exit(2);
     }
-    return input_script(what + 3, v);
+    return sim_input_script(what + 3, v);
 }
 
 void sim_on_fail(void) {
     fails_seen++;
     mark_frames = 60;
-    if (opt.strict) strict_stop = true;
+    if (sim_opt.strict) strict_stop = true;
 }
 
 // ---- the end ------------------------------------------------------------------------------
@@ -402,7 +402,7 @@ static void menu(void) {
                 if (e.key.scancode == SDL_SCANCODE_F5) restart();
             }
         }
-        const bool start = input_start_pressed();
+        const bool start = sim_input_start_pressed();
         if (start && armed) restart();
         if (!start) armed = true;
         SDL_Delay(20);
@@ -412,16 +412,16 @@ static void menu(void) {
 void sim_on_end(int fails) {
     static uint8_t pic[SIM_H][SIM_W];
     ending = true;
-    card_sync();
-    audio_close();
-    midi_close();
-    if (opt.shot) {
+    sim_card_sync();
+    sim_audio_close();
+    sim_midi_close();
+    if (sim_opt.shot) {
         model_picture(pic);
-        model_png(opt.shot, pic);
+        model_png(sim_opt.shot, pic);
     }
-    if (opt.headless) {
-        printf("  out: %s (log.txt, screen.png, lists.bin)%s%s%s%s\n", opt.out, opt.shot ? ", " : "", opt.shot ? opt.shot : "",
-               opt.wav ? ", " : "", opt.wav ? opt.wav : "");
+    if (sim_opt.headless) {
+        printf("  out: %s (log.txt, screen.png, lists.bin)%s%s%s%s\n", sim_opt.out, sim_opt.shot ? ", " : "", sim_opt.shot ? sim_opt.shot : "",
+               sim_opt.wav ? ", " : "", sim_opt.wav ? sim_opt.wav : "");
         return;                             // host.c exits: 1 if a rule was broken
     }
     if (window) SDL_SetWindowRelativeMouseMode(window, false);
@@ -465,35 +465,35 @@ int main(int argc, char **argv) {
     args = argv;
     parse(argc, argv);
     if (midi_list_only) {
-        midi_list();
+        sim_midi_list();
         return 0;
     }
     static char out[4096];
-    if (!opt.out) {
+    if (!sim_opt.out) {
         const char *base = SDL_GetBasePath();
         snprintf(out, sizeof out, "%sout", base ? base : "./");
-        opt.out = out;
+        sim_opt.out = out;
     }
-    SDL_CreateDirectory(opt.out);
-    if (opt.open) opt.open = card_resolve_open(opt.open, &opt.card);
-    for (int k = 0; k < 4 && opt.need[k]; k++) opt.need[k] = card_resolve_open(opt.need[k], &opt.card);
-    if (opt.card && !card_open(opt.card)) return 2;
-    if (opt.headless) headless_sdl();
+    SDL_CreateDirectory(sim_opt.out);
+    if (sim_opt.open) sim_opt.open = sim_card_resolve_open(sim_opt.open, &sim_opt.card);
+    for (int k = 0; k < 4 && sim_opt.need[k]; k++) sim_opt.need[k] = sim_card_resolve_open(sim_opt.need[k], &sim_opt.card);
+    if (sim_opt.card && !sim_card_open(sim_opt.card)) return 2;
+    if (sim_opt.headless) headless_sdl();
     else {
-        SDL_SetHint(SDL_HINT_APP_NAME, opt.name);
+        SDL_SetHint(SDL_HINT_APP_NAME, sim_opt.name);
         if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) { fprintf(stderr, "SDL: %s\n", SDL_GetError()); return 2; }
         atexit(SDL_Quit);
-        if (!opt.mute && !SDL_InitSubSystem(SDL_INIT_AUDIO)) {
+        if (!sim_opt.mute && !SDL_InitSubSystem(SDL_INIT_AUDIO)) {
             fprintf(stderr, "no sound: %s\n", SDL_GetError());
-            opt.mute = true;
+            sim_opt.mute = true;
         }
         video_open();
-        input_init(window);
-        printf("%s on the Parrot Cart simulator. F1 shows the keys; the keyboard is the %s.\n", opt.name, input_role_name());
+        sim_input_init(window);
+        printf("%s on the Parrot Cart simulator. F1 shows the keys; the keyboard is the %s.\n", sim_opt.name, sim_input_role_name());
         label_frames = 180;
     }
-    audio_open();
-    midi_open();
+    sim_audio_open();
+    sim_midi_open();
     model_init();
     model_run();
     return 0;

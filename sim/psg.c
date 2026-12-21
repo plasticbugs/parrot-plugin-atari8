@@ -15,7 +15,7 @@
 #include <math.h>
 #include <string.h>
 
-void psg_init(psg_t *p, int rate) {
+void sim_psg_init(psg_t *p, int rate) {
     memset(p, 0, sizeof *p);
     for (int i = 0; i < 4; i++) p->vol[i] = 15;
     p->lfsr = 0x4000;
@@ -25,7 +25,7 @@ void psg_init(psg_t *p, int rate) {
     p->count[0] = p->count[1] = p->count[2] = p->count[3] = 1;
 }
 
-void psg_write(psg_t *p, uint8_t b) {
+void sim_psg_write(psg_t *p, uint8_t b) {
     if (b & 0x80) {                         // latch: a register, and its low 4 bits
         p->latch = (uint8_t)(b >> 4 & 7);
         const unsigned r = p->latch;
@@ -57,7 +57,7 @@ static inline void tick(psg_t *p) {
     }
 }
 
-void psg_render(psg_t *p, int16_t *out, int n) {
+void sim_psg_render(psg_t *p, int16_t *out, int n) {
     for (int i = 0; i < n; i++) {
         p->frac += p->ticks_per_sample;
         int ticks = (int)p->frac;

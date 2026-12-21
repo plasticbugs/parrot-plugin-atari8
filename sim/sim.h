@@ -53,10 +53,10 @@ typedef struct {
     const char *midi_log;               // --midi-log: what the plugin sends, a message a line
 } sim_opts_t;
 
-extern sim_opts_t opt;
+extern sim_opts_t sim_opt;
 
 // ---- model.c: the models, as the rest sees them ---------------------------------------
-void model_init(void);                  // host.c's main(), with opt
+void model_init(void);                  // host.c's main(), with sim_opt
 void model_run(void);                   // the plugin's main(); doesn't return
 void model_picture(uint8_t pic[SIM_H][SIM_W]);   // the TV now (vdp_rgb's colours)
 void model_console(uint8_t held, int key);       // controller 1: WIRED_* bits, key -1 or 0-11
@@ -90,46 +90,46 @@ typedef struct {
     double ticks_per_sample, frac;
     float level[16], last_x, last_y;
 } psg_t;
-void psg_init(psg_t *p, int rate);
-void psg_write(psg_t *p, uint8_t b);
-void psg_render(psg_t *p, int16_t *out, int n);
+void sim_psg_init(psg_t *p, int rate);
+void sim_psg_write(psg_t *p, uint8_t b);
+void sim_psg_render(psg_t *p, int16_t *out, int n);
 
-void audio_open(void);                  // SDL audio (live), the WAV (--wav)
-void audio_write(double t_us, uint8_t b);   // the console writes b to the PSG at t_us
-void audio_frame(uint64_t t_us);        // render up to t_us: speakers, WAV
-void audio_pace(void);                  // live: wait while a few frames are queued
-bool audio_live(void);                  // the speakers set the pace
-void audio_close(void);
+void sim_audio_open(void);                  // SDL audio (live), the WAV (--wav)
+void sim_audio_write(double t_us, uint8_t b);   // the console writes b to the PSG at t_us
+void sim_audio_frame(uint64_t t_us);        // render up to t_us: speakers, WAV
+void sim_audio_pace(void);                  // live: wait while a few frames are queued
+bool sim_audio_live(void);                  // the speakers set the pace
+void sim_audio_close(void);
 
 // ---- input.c -------------------------------------------------------------------------
 enum { ROLE_CONSOLE, ROLE_USB_PAD, ROLE_USB_KEYBOARD, ROLE_COUNT };
 typedef struct {
     bool quit, reset, shot, role_next, help;   // the simulator's own keys, pressed this frame
 } sim_keys_t;
-void input_init(void *window);          // live: game pads
-void input_poll(sim_keys_t *k);         // events -> the models; the simulator's keys
-int input_role(void);
-const char *input_role_name(void);      // for the title and the terminal: "controller" ...
-const char *input_role_label(void);     // for the window's corner: "THE CONTROLLER" ...
-void input_set_role(int role);
-bool input_start_pressed(void);         // RESET's screen: fire, Enter, Space, a pad's A or Start
-bool input_script(const char *what, const char *v);   // the script's sim* words: the desktop's devices, made up
+void sim_input_init(void *window);          // live: game pads
+void sim_input_poll(sim_keys_t *k);         // events -> the models; the simulator's keys
+int sim_input_role(void);
+const char *sim_input_role_name(void);      // for the title and the terminal: "controller" ...
+const char *sim_input_role_label(void);     // for the window's corner: "THE CONTROLLER" ...
+void sim_input_set_role(int role);
+bool sim_input_start_pressed(void);         // RESET's screen: fire, Enter, Space, a pad's A or Start
+bool sim_input_script(const char *what, const char *v);   // the script's sim* words: the desktop's devices, made up
 
 // ---- midi.c --------------------------------------------------------------------------
-void midi_open(void);                   // the ports, by the options and the plugin's features
-void midi_poll(void);                   // each frame: MIDI in from the ports, to the model
-void midi_send(const uint8_t *b, unsigned n, bool to_device, uint64_t t_us);   // the plugin's (host.c's SIM_MIDI)
-void midi_close(void);
-void midi_list(void);                   // --midi-list: the ports there are
-const char *midi_summary(void);         // for the terminal: where MIDI goes ("" without MIDI)
-bool midi_ports_open(void);             // a port of this computer's is open
+void sim_midi_open(void);                   // the ports, by the options and the plugin's features
+void sim_midi_poll(void);                   // each frame: MIDI in from the ports, to the model
+void sim_midi_send(const uint8_t *b, unsigned n, bool to_device, uint64_t t_us);   // the plugin's (host.c's SIM_MIDI)
+void sim_midi_close(void);
+void sim_midi_list(void);                   // --midi-list: the ports there are
+const char *sim_midi_summary(void);         // for the terminal: where MIDI goes ("" without MIDI)
+bool sim_midi_ports_open(void);             // a port of this computer's is open
 
 // ---- card.c --------------------------------------------------------------------------
-bool card_open(const char *path);       // a folder or a disk image; false: an error, said
-bool card_present(void);
-uint32_t card_mb(void);
-int64_t card_pread(int fd, void *buf, size_t n, int64_t off);
-int64_t card_pwrite(int fd, const void *buf, size_t n, int64_t off);
-int card_fopen(const char *path, int flags);   // (host.c's own main opens PC_CARD with it)
-void card_sync(void);                   // a folder's changes back into it
-char *card_resolve_open(const char *open, const char **card);   // --open as a path on the card
+bool sim_card_open(const char *path);       // a folder or a disk image; false: an error, said
+bool sim_card_present(void);
+uint32_t sim_card_mb(void);
+int64_t sim_card_pread(int fd, void *buf, size_t n, int64_t off);
+int64_t sim_card_pwrite(int fd, const void *buf, size_t n, int64_t off);
+int sim_card_fopen(const char *path, int flags);   // (host.c's own main opens PC_CARD with it)
+void sim_card_sync(void);                   // a folder's changes back into it
+char *sim_card_resolve_open(const char *open, const char **card);   // --open as a path on the card

@@ -1,7 +1,67 @@
-commit dd1569b0e8ca745f0fb402ac809a4fc214188c8c
-date   2026-12-11T21:28:02-08:00
-about  Merge branch colourbw: the converter's Color detail look, sizes and new style
-copied 2026-12-12T05:30:51Z by tools/update-sdk.sh
+commit 9d2a60594579b82fba135b60933dc77a7175e2fe
+date   2026-12-21T00:39:31-08:00
+about  SDK cvnet.h: an iPhone joined from its camera doesn't open setup's page
+copied 2026-12-21T08:39:43Z by hand: the commit's diff applied to the copy below
+
+9d2a605 is the cart's branch picosetup, b53e2c5 and one commit: comments
+in cvnet.h only (an iPhone that joined setup's network from its camera
+doesn't open the page by itself; show its address as a second QR code in
+phase PHONE, and say to tap the network in the phone's Wi-Fi settings).
+
+commit b53e2c50d4b221c508375ccd6735ceef9618acc1
+date   2026-12-20T23:57:09-08:00
+about  SDK PICO_UF2: set up only Raspberry Pi's bootloader drives
+copied 2026-12-21T07:59:05Z by hand: the commit's diff applied to the copy below
+
+b53e2c5 is the cart's branch picosetup, 95f7db9 and one commit: TinyUSB's
+mass storage host takes a drive only if tuh_msc_claim_cb() says so
+(cvusb_pico.c: 2E8A:000F and 2E8A:0003) and tries TEST UNIT READY at most
+20 times while it sets one up (tinyusb/src/class/msc/msc_host.c/.h,
+tinyusb/VENDORED.md); cvpico_usb_list() and cvnet_link() for a diagnostic
+page (cvpico.h, cvusb_pico.c, cvnet.c/.h); test/msc_test.c with
+test/mscstub/, test/cvnet_test.c and test/run.sh. The README's two
+paragraphs were put in by hand (the kit's README differs there).
+
+commit 95f7db9578a4a6ab3836985baec1f3d6e2da7052
+date   2026-12-20T22:40:49-08:00
+about  SDK: PICO_UF2, a Pico 2's firmware from the cart; cvnet protocol 2
+copied 2026-12-20 by hand from the commit (the files below)
+
+95f7db9 is the cart's branch picosetup: df29ab1 (net) and one commit.
+PICO_UF2 is cvcart_features(... PICO_UF2): a UF2 written to a Pico 2 in its
+USB bootloader on the hub (cvpico.c/.h, cvpico_pvt.h, cvusb_pico.c, TinyUSB's
+mass storage host in cvusb_tusb/tusb_config.h, cvusb.c/.h, cvplugin.cmake,
+README.md, test/cvpico_test.c, test/run.sh), and cvnet.c/.h speak protocol
+2 (setup from a phone, BOOTSEL, features; test/cvnet_test.c). Plugins
+without PICO_UF2 build the same to the byte. cvnet.c/.h, cvpico*, cvusb_pico.c,
+tusb_config.h and the two tests were copied as they are (the kit's were
+net's); cvusb.c/.h, cvplugin.cmake, README.md and test/run.sh by a three-way
+merge with df29ab1 as the base, which kept the kit's own parts (MIDI_TIMED,
+cvplayers.h, cvmidiq, the cost table).
+
+commit df29ab186b00f50550e752f8ad1578646995f3cc
+date   2026-12-19T07:19:49-08:00
+about  cvnet.h: cvnet_get_file's FULL on FAT past 256 clusters
+copied 2026-12-19T15:20:00Z by hand from the commit (the files below)
+
+df29ab1 is the cart's branch net: 50e3f90 (firmware 1.20, main) and two
+commits, NET (c4a2c68) and a note in cvnet.h (df29ab1). NET is
+cvcart_features(... NET [CARD]) for Wi-Fi through a Parrot Wi-Fi adapter
+on the hub (cvnet.c/.h, cvnet_pvt.h, cvusb_net.c, the CDC
+host in cvusb_tusb/tusb_config.h, cvusb.c/.h, cvplugin.cmake, README.md,
+test/cvnet_test.c and test/stub/pico/time.h, test/run.sh). Plugins without
+NET build the same to the byte. No other file under these paths changed
+between 016684f and 50e3f90. The kit's own parts below were put back by a
+three-way merge with 016684f as the base; the README's cost table has the
+kit's -Os figures, NET measured in the kit.
+
+016684f is the cart's branch padslim, dd1569b (firmware 1.18) and one
+commit: a plugin's pads without sw2pro.c (CVPAD_S2 0: the Switch 2 Pro
+through the firmware's pad table, so firmware 1.17 or later for it), ONE_PAD
+(cvcart_features(... PADS ONE_PAD), cvpad_use(... ONE_PAD): one pad slot)
+and room for five Xbox interfaces, not six, by cvplugin.cmake's
+cvpad_switches(); cvpad_use(... ALL_DRIVERS) for the pads as the firmware
+has them. The firmware itself builds the same to the byte.
 
 dd1569b is the cart's main with firmware 1.18. Since the last copy (4070e7f)
 it brought: the pad table (cvpadtab.c/.h, padtable.txt, mkpadtable.py; the
@@ -59,8 +119,9 @@ also, from elsewhere:
       the kit's own: cvusb_small() and CVUSB_OPTIMIZE (-Os by default),
       TinyUSB's sources and the SDK's USB files built for size, from
       cvpad_use() and cvcart_features(); CVPAD_SOURCES, the one list of
-      the pad files (cvpad.c, swpro.c, sw2pro.c, cvpadtab.c, hidpad.c,
-      xinput.c) that both use and a plugin can name; and the dips line in
+      the pad files (cvpad.c, swpro.c, cvpadtab.c, hidpad.c, xinput.c;
+      sw2pro.c only with ALL_DRIVERS) that both use and a plugin can
+      name; and the dips line in
       the USES comment. Not in the cart's repository yet: put it there
       before the next tools/update-sdk.sh
   firmware/revc/sdk/cvplayers.h, cvinput.h, README.md and
@@ -72,3 +133,11 @@ also, from elsewhere:
   firmware/revc/sdk/reserve.ld, cvplugin.cmake and README.md
       the kit's own: ROOM, the RAM a plugin takes when it starts, checked
       at the link. Not in the cart's repository yet
+  firmware/revc/sdk/cvmidiq.c, cvmidiq.h, test/cvmidiq_test.c,
+  test/run.sh, and in cvusb.c/.h, cvusb_midid.c, cvusb_pvt.h,
+  cvplugin.cmake and README.md
+      the kit's own: MIDI_TIMED (cvcart_features), MIDI on time with
+      cvusb_midi_send_at() and cvusb_midi_lead(), from the SCUMM plugin's
+      midiq.c (0.2.21, branch midi-steady). Without MIDI_TIMED, plugins and
+      the firmware build the same to the byte. Not in the cart's
+      repository yet

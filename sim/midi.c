@@ -69,7 +69,7 @@ static int find_port(RtMidiPtr d, const char *want, char *name, int size) {
 }
 
 static RtMidiInPtr new_in(void) {
-    RtMidiInPtr d = rtmidi_in_create(RTMIDI_API_UNSPECIFIED, opt.name, 1024);
+    RtMidiInPtr d = rtmidi_in_create(RTMIDI_API_UNSPECIFIED, sim_opt.name, 1024);
     if (!ok(d, "can't read MIDI")) { rtmidi_in_free(d); return NULL; }
     rtmidi_in_ignore_types(d, true, false, false);  // SysEx: the cart passes none in; the clock and the rest, yes
     return d;
@@ -90,7 +90,7 @@ static void list_names(RtMidiPtr d, const char *what) {
     }
 }
 
-void midi_list(void) {
+void sim_midi_list(void) {
     RtMidiInPtr in = rtmidi_in_create(RTMIDI_API_UNSPECIFIED, "parrotsim", 100);
     if (ok(in, "inputs")) list_names(in, "inputs (--midi-in NAME)");
     rtmidi_in_free(in);
@@ -99,19 +99,19 @@ void midi_list(void) {
     rtmidi_out_free(o);
 }
 
-void midi_open(void) {
+void sim_midi_open(void) {
     const bool midi = CVUSB_MIDI_IN || CVUSB_MIDI_OUT;
 #ifdef _WIN32
     const bool can_virtual = false;
 #else
     const bool can_virtual = true;
 #endif
-    const char *in_sel = opt.midi_in ? opt.midi_in : opt.headless || !CVUSB_MIDI_IN ? "none" : "all";
-    const char *out_sel = opt.midi_out ? opt.midi_out : opt.headless || !CVUSB_MIDI_OUT || !can_virtual ? "none" : "virtual";
+    const char *in_sel = sim_opt.midi_in ? sim_opt.midi_in : sim_opt.headless || !CVUSB_MIDI_IN ? "none" : "all";
+    const char *out_sel = sim_opt.midi_out ? sim_opt.midi_out : sim_opt.headless || !CVUSB_MIDI_OUT || !can_virtual ? "none" : "virtual";
     char name[256], ins_said[256] = "";
     int o = 0;
 
-    if (opt.midi_log && !(log_file = fopen(opt.midi_log, "wb"))) { perror(opt.midi_log); exit(2); }   // (\n, on Windows too)
+    if (sim_opt.midi_log && !(log_file = fopen(sim_opt.midi_log, "wb"))) { perror(sim_opt.midi_log); exit(2); }   // (\n, on Windows too)
 
     // the inputs, before this program's own virtual port is there to be found
     if (!strcmp(in_sel, "all")) {
@@ -121,7 +121,7 @@ void midi_open(void) {
             RtMidiInPtr d = new_in();
             if (!d) break;
             port_name(probe, i, name, sizeof name);
-            rtmidi_open_port(d, i, opt.name);
+            rtmidi_open_port(d, i, sim_opt.name);
             if (!ok(d, name)) { rtmidi_in_free(d); continue; }
             keep_in(d);
             o += snprintf(ins_said + o, sizeof ins_said - (size_t)o, "%s\"%s\"", o ? ", " : "", name);
@@ -133,11 +133,11 @@ void midi_open(void) {
         int i = d ? find_port(d, in_sel, name, sizeof name) : -1;
         if (d && i < 0) {
             fprintf(stderr, "--midi-in: no MIDI input is called \"%s\". There are:\n", in_sel);
-            midi_list();
+            sim_midi_list();
             exit(2);
         }
         if (d) {
-            rtmidi_open_port(d, (unsigned)i, opt.name);
+            rtmidi_open_port(d, (unsigned)i, sim_opt.name);
             if (ok(d, name)) {
                 keep_in(d);
                 snprintf(ins_said, sizeof ins_said, "\"%s\"", name);
@@ -155,29 +155,29 @@ void midi_open(void) {
                             "that is there (--midi-list lists them; loopMIDI makes one).\n");
             exit(2);
         }
-        out = rtmidi_out_create(RTMIDI_API_UNSPECIFIED, opt.name);
+        out = rtmidi_out_create(RTMIDI_API_UNSPECIFIED, sim_opt.name);
         if (ok(out, "can't send MIDI")) {
-            rtmidi_open_virtual_port(out, opt.name);
-            if (ok(out, opt.name)) {
-                snprintf(out_said, sizeof out_said, "a MIDI port called \"%s\"", opt.name);
+            rtmidi_open_virtual_port(out, sim_opt.name);
+            if (ok(out, sim_opt.name)) {
+                snprintf(out_said, sizeof out_said, "a MIDI port called \"%s\"", sim_opt.name);
                 RtMidiInPtr d = new_in();       // and what the computer's programs send to it
                 if (d) {
-                    rtmidi_open_virtual_port(d, opt.name);
-                    if (ok(d, opt.name)) keep_in(d);
+                    rtmidi_open_virtual_port(d, sim_opt.name);
+                    if (ok(d, sim_opt.name)) keep_in(d);
                     else rtmidi_in_free(d);
                 }
             } else { rtmidi_out_free(out); out = NULL; }
         } else { rtmidi_out_free(out); out = NULL; }
     } else if (strcmp(out_sel, "none")) {
-        out = rtmidi_out_create(RTMIDI_API_UNSPECIFIED, opt.name);
+        out = rtmidi_out_create(RTMIDI_API_UNSPECIFIED, sim_opt.name);
         if (ok(out, "can't send MIDI")) {
             const int i = find_port(out, out_sel, name, sizeof name);
             if (i < 0) {
                 fprintf(stderr, "--midi-out: no MIDI output is called \"%s\". There are:\n", out_sel);
-                midi_list();
+                sim_midi_list();
                 exit(2);
             }
-            rtmidi_open_port(out, (unsigned)i, opt.name);
+            rtmidi_open_port(out, (unsigned)i, sim_opt.name);
             if (ok(out, name)) snprintf(out_said, sizeof out_said, "\"%s\"", name);
             else { rtmidi_out_free(out); out = NULL; }
         } else { rtmidi_out_free(out); out = NULL; }
@@ -191,15 +191,15 @@ void midi_open(void) {
         const size_t l = strlen(summary);
         snprintf(summary + l, sizeof summary - l, "%s and the virtual port", real_ins ? "," : ";");
     }
-    if (!opt.headless || any_port) printf("%s\n", summary);
+    if (!sim_opt.headless || any_port) printf("%s\n", summary);
 #ifdef _WIN32
-    if (!opt.headless && CVUSB_MIDI_OUT && !out)
+    if (!sim_opt.headless && CVUSB_MIDI_OUT && !out)
         printf("(Windows has no virtual MIDI ports: --midi-out NAME sends the plugin's MIDI to a port that\n"
                " is there, a synth or a loopMIDI port. --midi-list lists them.)\n");
 #endif
 }
 
-void midi_poll(void) {
+void sim_midi_poll(void) {
     uint8_t buf[1024];
     for (int k = 0; k < n_ins; k++) {
         for (int guard = 0; guard < 4096; guard++) {
@@ -271,7 +271,7 @@ static void out_messages(const uint8_t *b, unsigned n) {
     }
 }
 
-void midi_send(const uint8_t *b, unsigned n, bool to_device, uint64_t t_us) {
+void sim_midi_send(const uint8_t *b, unsigned n, bool to_device, uint64_t t_us) {
     if (log_file) {
         fprintf(log_file, "%6u", (unsigned)(t_us / 1000));
         for (unsigned i = 0; i < n; i++) fprintf(log_file, " %02X", b[i]);
@@ -280,11 +280,11 @@ void midi_send(const uint8_t *b, unsigned n, bool to_device, uint64_t t_us) {
     if (out) out_messages(b, n);
 }
 
-bool midi_ports_open(void) { return any_port; }
+bool sim_midi_ports_open(void) { return any_port; }
 
-const char *midi_summary(void) { return summary; }
+const char *sim_midi_summary(void) { return summary; }
 
-void midi_close(void) {
+void sim_midi_close(void) {
     for (int k = 0; k < n_ins; k++) rtmidi_in_free(ins[k]);
     n_ins = 0;
     if (out) rtmidi_out_free(out);

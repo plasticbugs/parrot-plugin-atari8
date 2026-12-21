@@ -13,8 +13,15 @@
 //   the card       a disk image (PC_CARD), through the SDK's own file system
 //   the launch     PC_OPEN=/PATH/ON/THE/CARD: a launch block, as the menu makes it;
 //                  PC_NEED0=/PATH ... PC_NEED3: the files the plugin needs
-//                  (cvplugin's NEEDS) as the menu found them, for cvsd_need()
+//                  (cvplugin's NEEDS) as the menu found them, for cvsd_need();
+//                  PC_LIGHT_OFF=1: the menu's Light setting is off. The block is
+//                  CVL_BLOCK too (include/host_cvl.h), for cvl_light_off(CVL_BLOCK)
 //   the inputs     PC_SCRIPT, below
+//   Wi-Fi (NET)    PC_NET=PATH: a Parrot Wi-Fi adapter, as test/wifi's model
+//                  of it listening on the Unix socket PATH ("NET" below)
+//   a Pico's UF2   PC_PICO=boot|wrong|rp2040, PC_STICK=1, PC_NET_AFTER=PATH:
+//   (PICO_UF2)     drives on the hub ("PICO_UF2" below)
+//   power cuts     PC_CUT_WRITES=N: the power goes off after N card writes
 //
 // The clock moves on 100 us with each time_us_32() call and by what a sleep
 // or the card takes; the pico-sdk's alarms and repeating timers run on it
@@ -51,16 +58,31 @@
 //   pad2=... lstick2=... rstick2=... pad2kind=...   the same for USB pad 2
 //   keydown=04 keyup=04     a USB keyboard's key, by HID usage (hex); E0-E7 are the modifiers
 //   mods=02            the keyboard's modifiers held (hex, HID's bits: 02 left shift); mods=0 lets go
+//   type=RUN\r        text typed on a US keyboard, a key every typems (50 ms: down, then
+//                      up halfway), with Shift where it's needed. \s is a space, \r a
+//                      Return, \t a Tab, \b a Backspace, \e an Escape and \\ a backslash.
+//                      The words after it go on at the times they give while it types
+//   typems=120         the time for each key that type= presses from now on
 //   mouse=DX,DY,BUTTONS[,WHEEL]   a USB mouse
 //   midiin=90,3C,64    MIDI that comes in (hex bytes): from a MIDI device on a hub when the
 //                      port is a host, from the computer when it is a device
 //   computer=0|1|ask   the USB port as a device: a computer is listening (1 from the start);
 //                      ask: one is there and asking its user, and never takes the cart
+//   net=off|on         the Wi-Fi adapter unplugged, and plugged in again (NET, with PC_NET)
+//   pico=boot|wrong|rp2040|off   a Pico in its USB bootloader plugged in, or pulled out (PICO_UF2)
+//   stick=on|off       a USB stick plugged in, or pulled out (PICO_UF2)
 //   snap=NAME          PC_OUT/NAME.png now
 //   simkey=... simpad=... and the other sim* words: the simulator's own (sim/input.c)
 // Each word is done at its millisecond, on the plugin's next SDK call after
 // it. The console reads its controllers once a TV frame, so joy= and key=
 // reach the plugin at the next frame; USB and MIDI words land between frames.
+// A TV frame here is 16,683 us (FRAME_US, 59.94 a second), so the model's
+// frame n starts at n * 16.683 ms. MAME's ColecoVision frame is 59,736 Z80
+// cycles, 16,688 us, which drifts from it by a frame every 3,300 or so.
+// tools/pcscript.py turns tools/mame-compare's input scripts into these
+// words and back.
+// The words go in time order: one with an earlier time than the word before
+// it stops the run with an error, as does a word or a name it doesn't know.
 //
 // The plugin's USB features (cvusb.h) are the ones its CMakeLists.txt turns
 // on: build.sh reads cvcart_features() (with plugin.cmake, as the simulator
@@ -96,10 +118,19 @@
 #include <signal.h>
 #include <unistd.h>
 #include <zlib.h>
+#include <errno.h>
+#ifndef _WIN32
+#include <poll.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <time.h>
+#endif
 
 #include "pico/stdlib.h"
 
+#include "cvdiag.h"
 #include "cvframes.h"
+#include "cvheap.h"
 #include "cvhome.h"
 #include "cvkernel.h"
 #include "cvpad.h"
@@ -108,6 +139,14 @@
 #include "cvsd.h"
 #include "cvusb.h"
 #include "cvusb_midi.h"
+#include "cvnet_pvt.h"
+#include "cvpico.h"
+#include "cvpico_pvt.h"
+#if CVUSB_MIDI_TIMED
+#include "cvmidiq.h"
+#endif
+#include "cvxip.h"
+#include "hardware/watchdog.h"
 #include "mailbox.h"
 #include "tms9918.h"
 
@@ -278,6 +317,349 @@ bool cancel_repeating_timer(repeating_timer_t *timer) {
     return was;
 }
 
+// ---- NET: the Parrot Wi-Fi adapter (cvnet.h) ----------------------------------------
+// The SDK's cvnet.c runs here as it does on the cart. The adapter's USB
+// serial port (cvnet_pvt.h; cvusb_net.c on the cart) is a connection to a
+// model of the adapter: PC_NET=PATH, the Unix socket that test/wifi's
+// parrotwifi-model --socket PATH listens on (test/wifi/README.md). Without
+// PC_NET, or for a plugin without NET, no adapter is plugged in. In the
+// script, net=off unplugs it and net=on plugs it in again (a new
+// connection, as a replug is a new USB device to the cart).
+// The adapter's model works on this computer's clock, the console's model
+// on its own: while cvnet.c waits for an answer, a read waits up to 50 ms
+// (5 in the simulator) for one, and the console's clock moves on by as long
+// as it waited, so the cart's time limits mean what they do on the cart.
+#ifdef SIM_HOOKS
+#define NET_WAIT_MS 5
+#else
+#define NET_WAIT_MS 50
+#endif
+#ifndef MSG_NOSIGNAL
+#define MSG_NOSIGNAL 0
+#endif
+static int net_fd = -1;
+static uint32_t net_id, net_mounts;
+static bool net_unplugged, net_said;
+static bool net_bootsel;                // the plugin sent BOOTSEL: a hang-up now is the adapter restarting
+static bool pico_restarted;             // the bootloader had the whole UF2: PC_NET_AFTER's adapter
+static void pico_plug(const char *kind);
+
+static void net_close(const char *why) {
+    if (net_fd < 0) return;
+    close(net_fd);
+    net_fd = -1;
+    net_id = 0;
+    logline("net: %s", why);
+}
+
+#ifndef _WIN32
+static uint64_t real_us(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000u + (uint64_t)ts.tv_nsec / 1000u;
+}
+#endif
+
+static void net_plug(void) {
+#ifndef _WIN32
+    const char *path = getenv("PC_NET");
+    if (pico_restarted && getenv("PC_NET_AFTER") && *getenv("PC_NET_AFTER")) path = getenv("PC_NET_AFTER");
+    if (!CVUSB_NET || net_fd >= 0 || net_unplugged || !path || !*path) return;
+    struct sockaddr_un a;
+    memset(&a, 0, sizeof a);
+    a.sun_family = AF_UNIX;
+    if (strlen(path) >= sizeof a.sun_path) { fprintf(stderr, "PC_NET: %s is too long for a socket's path\n", path); exit(2); }
+    strcpy(a.sun_path, path);
+    const int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0 || connect(fd, (struct sockaddr *)&a, sizeof a) < 0) {
+        if (fd >= 0) close(fd);
+        if (!net_said) logline("net: no adapter's model at PC_NET (%s)", path);
+        net_said = true;
+        return;
+    }
+#ifdef SO_NOSIGPIPE
+    const int one = 1;
+    setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
+#endif
+    fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
+    net_fd = fd;
+    net_id = ++net_mounts;
+    logline("net: the Wi-Fi adapter is plugged in");
+#endif
+}
+
+uint32_t cvnet_port_id(void) {
+    net_plug();
+    return net_id;
+}
+
+#ifndef _WIN32
+// PC_REALTIME=1: the console's clock goes no faster than this computer's, for
+// a test that acts from outside while the plugin waits on its own (a phone on
+// the adapter's setup page, test/wifi). Without it the model runs as fast as
+// it can, except while cvnet.c waits for an answer.
+static void realtime(void) {
+    static int on = -1;
+    static uint64_t real0, model0;
+    if (on < 0) {
+        on = getenv("PC_REALTIME") && atoi(getenv("PC_REALTIME"));
+        real0 = real_us();
+        model0 = now_us;
+    }
+    if (!on) return;
+    const uint64_t real = real_us() - real0, model = now_us - model0;
+    if (model > real + 1000) usleep((useconds_t)(model - real));
+}
+#endif
+
+int cvnet_port_read(uint8_t *buf, int max, bool waiting) {
+#ifndef _WIN32
+    realtime();
+    for (int pass = 0; net_fd >= 0 && max > 0; pass++) {
+        const ssize_t n = recv(net_fd, buf, (size_t)max, 0);
+        if (n > 0) return (int)n;
+        if (n == 0 && net_bootsel) {
+            // BOOTSEL: the adapter restarts in its USB bootloader, and is that drive now
+            net_close("the adapter restarted in its USB bootloader");
+            net_bootsel = false;
+            net_unplugged = true;       // (the model's socket would take the old adapter back)
+            pico_plug("boot");
+            return 0;
+        }
+        if (n == 0) { net_close("the adapter's model hung up: unplugged"); return 0; }
+        if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) { net_close("the adapter's connection failed: unplugged"); return 0; }
+        if (!waiting || pass) return 0;
+        struct pollfd p = {net_fd, POLLIN, 0};
+        const uint64_t t0 = real_us();
+        poll(&p, 1, NET_WAIT_MS);
+        clock_to(now_us + (real_us() - t0));
+    }
+#else
+    (void)buf, (void)max, (void)waiting;
+#endif
+    return 0;
+}
+
+uint32_t cvnet_port_room(void) { return net_fd >= 0 ? 4096 : 0; }
+
+bool cvnet_port_write(const uint8_t *buf, uint32_t n) {
+#ifndef _WIN32
+    if (n == 15 && buf[0] == 0xA5 && buf[1] == 0x0B && buf[3] == 8 && !memcmp(buf + 5, "BOOTSEL!", 8)) net_bootsel = true;
+    while (net_fd >= 0 && n) {
+        const ssize_t k = send(net_fd, buf, n, MSG_NOSIGNAL);
+        if (k > 0) { buf += k; n -= (uint32_t)k; continue; }
+        if (k < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) {
+            struct pollfd p = {net_fd, POLLOUT, 0};
+            poll(&p, 1, 100);
+            continue;
+        }
+        net_close("the adapter's connection failed: unplugged");
+    }
+    return net_fd >= 0;
+#else
+    (void)buf, (void)n;
+    return false;
+#endif
+}
+
+// ---- PICO_UF2: drives on the hub (cvpico.h) ----------------------------------------
+// The SDK's cvpico.c runs here as on the cart. The drives (cvpico_pvt.h;
+// cvusb_pico.c on the cart) are models:
+//   PC_PICO=boot     a Pico 2 in its USB bootloader (2E8A:000F, a small FAT16
+//                    whose INFO_UF2.TXT says RP2350) is on the hub from the
+//                    start; wrong: a 2E8A:000F drive whose INFO_UF2.TXT
+//                    doesn't say RP2350; rp2040: an older Pico's bootloader
+//                    (2E8A:0003)
+//   PC_STICK=1       a USB stick too (0781:5583). As on the cart (cvusb_pico.c's
+//                    tuh_msc_claim_cb), only Raspberry Pi's bootloaders are set
+//                    up as drives: the stick is left alone, never listed to
+//                    cvpico.c, and counted as refused. A write to it fails the
+//                    run; the log's last lines say how often it was read and
+//                    written
+//   pico=... stick=...   the script's words for the same, and off
+// The bootloader takes a UF2 block written to any sector, as the RP2350's
+// does, a millisecond a block. When it has every block of the image (their
+// numBlocks), it restarts: the drive goes, PC_OUT/pico.uf2 holds what was
+// written (every block, in the order it came), and the Wi-Fi adapter comes
+// in its place: PC_NET_AFTER's model (a newer firmware, or the first one)
+// if set, else PC_NET's. With NET, when the plugin has sent BOOTSEL (with
+// its magic) and the adapter's model hangs up, the adapter has restarted in
+// its bootloader: that drive comes by itself.
+enum { DRV_PICO, DRV_STICK, DRV_N };
+static struct {
+    bool in;
+    uint32_t id;
+    uint16_t vid, pid;
+    const char *info;
+    unsigned reads, writes;
+    uint32_t got, need;                 // the image's blocks taken, of its numBlocks
+    uint8_t seen[1024];                 // which (up to 8192 blocks)
+} drv[DRV_N];
+static uint32_t drv_mounts, drv_umounts, drv_refused;
+static FILE *pico_out;
+static bool drv_taken(int d) { return drv[d].vid == 0x2E8A && (drv[d].pid == 0x000F || drv[d].pid == 0x0003); }
+static struct { bool on; int d; bool write; uint32_t lba; uint8_t *buf; uint16_t count; uint64_t due; int8_t result; } xfer;
+#define DRV_BLOCKS 262144u              // 128 MB, as the RP2350's bootloader says
+#define FAT_ROOT (1 + 2 * 0x81)
+#define FAT_DATA (FAT_ROOT + 32)
+
+static void drv_out(int d, const char *why) {
+    if (!drv[d].in) return;
+    drv[d].in = false;
+    if (drv_taken(d)) drv_umounts++;
+    if (xfer.on && xfer.d == d) xfer.on = false, xfer.result = -1;
+    if (d == DRV_PICO && pico_out) { fclose(pico_out); pico_out = NULL; }
+    logline("pico: %s", why);
+}
+
+static void pico_plug(const char *kind) {
+    drv_out(DRV_PICO, "the Pico was pulled out");
+    if (!strcmp(kind, "off")) return;
+    const bool boot = !strcmp(kind, "boot"), rp2040 = !strcmp(kind, "rp2040");
+    if (!boot && !rp2040 && strcmp(kind, "wrong")) { fprintf(stderr, "PC_PICO / pico=%s? It's boot, wrong, rp2040 or off\n", kind); exit(2); }
+    memset(&drv[DRV_PICO], 0, sizeof drv[DRV_PICO]);
+    drv[DRV_PICO].in = true;
+    drv[DRV_PICO].id = ++drv_mounts;
+    drv[DRV_PICO].vid = 0x2E8A;
+    drv[DRV_PICO].pid = rp2040 ? 0x0003 : 0x000F;
+    drv[DRV_PICO].info = boot ? "UF2 Bootloader v1.0\r\nModel: Raspberry Pi RP2350\r\nBoard-ID: RP2350\r\n"
+                         : rp2040 ? "UF2 Bootloader v3.0\r\nModel: Raspberry Pi RP2\r\nBoard-ID: RPI-RP2\r\n"
+                                  : "UF2 Bootloader v1.0\r\nModel: Some Other Board\r\n";
+    logline("pico: %s plugged in", boot ? "a Pico 2 in its USB bootloader" : rp2040 ? "an RP2040 Pico in its USB bootloader"
+                                                                                  : "a drive 2E8A:000F that isn't a Pico 2");
+}
+
+static void stick_plug(bool in) {
+    if (!in) { drv_out(DRV_STICK, "the USB stick was pulled out"); return; }
+    if (drv[DRV_STICK].in) return;
+    const unsigned r = drv[DRV_STICK].reads, w = drv[DRV_STICK].writes;
+    memset(&drv[DRV_STICK], 0, sizeof drv[DRV_STICK]);
+    drv[DRV_STICK].in = true;
+    drv[DRV_STICK].id = ++drv_mounts;
+    drv[DRV_STICK].vid = 0x0781;
+    drv[DRV_STICK].pid = 0x5583;
+    drv[DRV_STICK].info = "";
+    drv[DRV_STICK].reads = r;
+    drv[DRV_STICK].writes = w;
+    drv_refused++;
+    logline("pico: a USB stick plugged in (left alone: not a Raspberry Pi bootloader)");
+}
+
+static void drives_start(void) {
+    static bool done;
+    if (done) return;
+    done = true;
+    if (!CVUSB_PICO_UF2) return;
+    if (getenv("PC_PICO") && *getenv("PC_PICO")) pico_plug(getenv("PC_PICO"));
+    if (getenv("PC_STICK") && atoi(getenv("PC_STICK"))) stick_plug(true);
+}
+
+static void put16le(uint8_t *b, uint16_t v) { b[0] = (uint8_t)v, b[1] = (uint8_t)(v >> 8); }
+static void put32le(uint8_t *b, uint32_t v) { put16le(b, (uint16_t)v), put16le(b + 2, (uint16_t)(v >> 16)); }
+static uint32_t get32le(const uint8_t *b) { return b[0] | (uint32_t)b[1] << 8 | (uint32_t)b[2] << 16 | (uint32_t)b[3] << 24; }
+
+// the bootloader's FAT16 (1 reserved sector, 2 FATs of 0x81, 512 root entries, 8 sectors a cluster)
+static void fat_sector(int d, uint32_t lba, uint8_t *b) {
+    memset(b, 0, 512);
+    if (d != DRV_PICO) return;          // (a stick's sectors: zeros)
+    if (lba == 0) {
+        b[0] = 0xEB, b[1] = 0x3C, b[2] = 0x90;
+        memcpy(b + 3, "UF2 UF2 ", 8);
+        put16le(b + 11, 512), b[13] = 8, put16le(b + 14, 1), b[16] = 2, put16le(b + 17, 512);
+        b[21] = 0xF8, put16le(b + 22, 0x81), put32le(b + 32, DRV_BLOCKS);
+        b[510] = 0x55, b[511] = 0xAA;
+    } else if (lba == FAT_ROOT) {
+        memcpy(b, "RP2350     ", 11), b[11] = 0x08;
+        memcpy(b + 32, "INDEX   HTM", 11), b[43] = 0x01, put16le(b + 58, 2), put32le(b + 60, 160);
+        memcpy(b + 64, "INFO_UF2TXT", 11), b[75] = 0x01, put16le(b + 90, 3), put32le(b + 92, (uint32_t)strlen(drv[d].info));
+    } else if (lba == FAT_DATA + 8) {
+        memcpy(b, drv[d].info, strlen(drv[d].info));
+    }
+}
+
+static void pico_take(const uint8_t *b) {
+    if (!pico_out) {
+        char path[1024];
+        snprintf(path, sizeof path, "%s/pico.uf2", out_dir);
+        pico_out = fopen(path, "wb");
+    }
+    if (pico_out) fwrite(b, 1, 512, pico_out);
+    if (get32le(b) != 0x0A324655u || get32le(b + 4) != 0x9E5D5157u || get32le(b + 508) != 0x0AB16F30u) return;
+    if (get32le(b + 28) == 0xE48BFF57u) return;         // the absolute block (RP2350-E10): its own "file"
+    const uint32_t no = get32le(b + 20), of = get32le(b + 24);
+    if (!of || no >= of || no >= 8 * sizeof drv[0].seen) return;
+    drv[DRV_PICO].need = of;
+    if (!(drv[DRV_PICO].seen[no / 8] & (1u << (no % 8)))) {
+        drv[DRV_PICO].seen[no / 8] |= (uint8_t)(1u << (no % 8));
+        drv[DRV_PICO].got++;
+    }
+}
+
+int cvpico_port_list(cvpico_dev_t *devs, int max) {
+    drives_start();
+    int k = 0;
+    for (int d = 0; d < DRV_N && k < max; d++)
+        if (drv[d].in && drv_taken(d)) devs[k++] = (cvpico_dev_t){drv[d].id, drv[d].vid, drv[d].pid, DRV_BLOCKS};
+    return k;
+}
+
+// the diagnostic page's list: a hub (9) with the drives on ports 1 and 2 and the adapter on 3
+int cvpico_usb_list(cvpico_usbdev_t *d, int max, cvpico_usbinfo_t *info) {
+    drives_start();
+    int k = 0;
+    if (k < max) d[k++] = (cvpico_usbdev_t){9, 0, 0, 1, 0x05E3, 0x0610};
+    for (int i = 0; i < DRV_N && k < max; i++)
+        if (drv[i].in) d[k++] = (cvpico_usbdev_t){(uint8_t)(1 + i), 9, (uint8_t)(1 + i), 1, drv[i].vid, drv[i].pid};
+    if (net_id && k < max) d[k++] = (cvpico_usbdev_t){3, 9, 3, 1, 0x2E8A, 0x10FF};
+    if (info) *info = (cvpico_usbinfo_t){drv_mounts - drv_refused, drv_umounts, drv_refused,
+                                         drv_refused ? 0x0781 : 0, drv_refused ? 0x5583 : 0};
+    return k;
+}
+
+static bool drv_ask(bool write, uint32_t id, uint32_t lba, const uint8_t *buf, uint16_t count) {
+    if (xfer.on || !count || count > 8) return false;
+    for (int d = 0; d < DRV_N; d++) {
+        if (!drv[d].in || drv[d].id != id) continue;
+        if (lba + count > DRV_BLOCKS) return false;
+        if (write && (drv[d].vid != 0x2E8A || drv[d].pid != 0x000F)) {     // as cvusb_pico.c refuses it
+            logline("pico: a write to %04X:%04X refused", drv[d].vid, drv[d].pid);
+            return false;
+        }
+        xfer.on = true, xfer.d = d, xfer.write = write, xfer.lba = lba, xfer.buf = (uint8_t *)buf, xfer.count = count;
+        xfer.due = now_us + (write ? 1000u * count : 1000u);
+        xfer.result = 0;
+        return true;
+    }
+    return false;
+}
+bool cvpico_port_read(uint32_t id, uint32_t lba, uint8_t *buf, uint16_t count) { return drv_ask(false, id, lba, buf, count); }
+bool cvpico_port_write(uint32_t id, uint32_t lba, const uint8_t *buf, uint16_t count) { return drv_ask(true, id, lba, buf, count); }
+
+int cvpico_port_done(void) {
+    if (!xfer.on) return xfer.result;
+    if (now_us < xfer.due) return 0;
+    const int d = xfer.d;
+    xfer.on = false;
+    if (!drv[d].in) return xfer.result = -1;
+    if (xfer.write) {
+        drv[d].writes++;
+        if (d == DRV_STICK) fail("something wrote to the USB stick");
+        for (int i = 0; i < xfer.count; i++) pico_take(xfer.buf + 512 * i);
+        if (d == DRV_PICO && drv[d].need && drv[d].got == drv[d].need) {
+            logline("pico: the bootloader has all %u blocks of the image: it restarts", (unsigned)drv[d].need);
+            drv_out(DRV_PICO, "the Pico left its bootloader");
+            pico_restarted = true;
+            net_unplugged = false;
+            net_said = false;
+            if (net_fd >= 0) net_close("unplugged (the Pico's restart)");
+        }
+    } else {
+        drv[d].reads++;
+        for (int i = 0; i < xfer.count; i++) fat_sector(d, xfer.lba + (uint32_t)i, xfer.buf + 512 * i);
+    }
+    return xfer.result = 1;
+}
+
 // ---- the inputs ------------------------------------------------------------------
 static uint8_t joy_held;        // wired.h's WIRED_* order: up right down left fire fire2
 static int key_held = -1;
@@ -314,6 +696,82 @@ static uint32_t names(const char *v, const char *const *tab, int n) {
     return bits;
 }
 
+// key=5: the keypad key held (0-9, 10 for *, 11 for #), or -1 for none
+static int keypad_key(const char *what, const char *v) {
+    if (!*v) return -1;
+    if (!v[1] && *v >= '0' && *v <= '9') return *v - '0';
+    if (!strcmp(v, "*")) return 10;
+    if (!strcmp(v, "#")) return 11;
+    fprintf(stderr, "PC_SCRIPT: %s=%s? A keypad key is 0 to 9, * or #, and %s= lets go\n", what, v, what);
+    exit(2);
+}
+
+// type=TEXT: the keys of a US keyboard, a step at a time from script_step()
+static char type_buf[512];              // what's left to type, escapes undone
+static size_t type_n, type_at;
+static bool type_up;                    // the key is down: let it go next
+static uint64_t type_next;              // when the next step is due
+static unsigned type_ms = 50;           // a key's time (typems=)
+
+// a character's HID usage on a US keyboard, and whether it needs Shift
+static bool us_key(char c, uint8_t *usage, bool *shift) {
+    static const char plain[] = "1234567890\n\x1b\b\t -=[]\\#;'`,./";      // from 1E
+    static const char shifted[] = "!@#$%^&*()\n\x1b\b\t _+{}|~:\"~<>?";
+    *shift = false;
+    if (c >= 'a' && c <= 'z') { *usage = (uint8_t)(0x04 + c - 'a'); return true; }
+    if (c >= 'A' && c <= 'Z') { *usage = (uint8_t)(0x04 + c - 'A'); *shift = true; return true; }
+    for (int i = 0; plain[i]; i++) {
+        if (i == 0x32 - 0x1E) continue;     // (0x32, the non-US # key: not on a US keyboard)
+        if (c == plain[i]) { *usage = (uint8_t)(0x1E + i); return true; }
+        if (c == shifted[i] && i < 10) { *usage = (uint8_t)(0x1E + i); *shift = true; return true; }
+        if (c == shifted[i] && i > 14) { *usage = (uint8_t)(0x1E + i); *shift = true; return true; }
+    }
+    return false;
+}
+
+static void type_text(const char *v) {
+    if (type_at < type_n) { fprintf(stderr, "PC_SCRIPT: type=%s while type= is still typing\n", v); exit(2); }
+    type_n = type_at = 0;
+    for (const char *p = v; *p && type_n < sizeof type_buf; p++) {
+        char c = *p;
+        if (c == '\\' && p[1]) {
+            p++;
+            c = *p == 's' ? ' ' : *p == 'r' || *p == 'n' ? '\n' : *p == 't' ? '\t' : *p == 'b' ? '\b' : *p == 'e' ? '\x1b' : *p;
+        }
+        uint8_t u;
+        bool sh;
+        if (!us_key(c, &u, &sh)) {
+            if (c > ' ' && c < 127) fprintf(stderr, "PC_SCRIPT: type= can't type \"%c\" on a US keyboard\n", c);
+            else fprintf(stderr, "PC_SCRIPT: type= can't type the byte %02X on a US keyboard (\\s is a space)\n", (unsigned char)c);
+            exit(2);
+        }
+        type_buf[type_n++] = c;
+    }
+    type_up = false;
+    type_next = now_us;
+}
+
+// the typing's steps due by then: a key down (with Shift if it needs it),
+// then up half a key's time later
+static void type_step(uint64_t by) {
+    while (type_at < type_n && type_next <= by) {
+        uint8_t u;
+        bool sh;
+        us_key(type_buf[type_at], &u, &sh);
+        if (!type_up) {
+            if (sh) usb_key(0xE1, true);
+            usb_key(u, true);
+            type_next += (uint64_t)type_ms * 500;
+        } else {
+            usb_key(u, false);
+            if (sh) usb_key(0xE1, false);
+            type_at++;
+            type_next += (uint64_t)type_ms * 500;
+        }
+        type_up = !type_up;
+    }
+}
+
 // "pad", "pad2" ...: which USB pad an event is about (0 or 1), or -1 if it isn't BASE's
 static int pad_of(const char *what, const char *base, const char *tail) {
     const size_t n = strlen(base);
@@ -329,9 +787,9 @@ static void event(const char *what, const char *v) {
     int a = 0, b = 0, c = 0, k;
     logline("script %s=%s", what, v);
     if (!strcmp(what, "joy")) joy_held = (uint8_t)names(v, joy, 6);
-    else if (!strcmp(what, "key")) key_held = !*v ? -1 : *v == '*' ? 10 : *v == '#' ? 11 : *v - '0';
+    else if (!strcmp(what, "key")) key_held = keypad_key(what, v);
     else if (!strcmp(what, "joy2")) joy2_held = (uint8_t)names(v, joy, 6);
-    else if (!strcmp(what, "key2")) key2_held = !*v ? -1 : *v == '*' ? 10 : *v == '#' ? 11 : *v - '0';
+    else if (!strcmp(what, "key2")) key2_held = keypad_key(what, v);
     else if ((k = pad_of(what, "pad", "")) >= 0) {
         pad_in[k] = strcmp(v, "off") != 0;
         if (pad_in[k]) pad_state[k].buttons = names(v, pad, 18);
@@ -342,10 +800,20 @@ static void event(const char *what, const char *v) {
         static const char *const kinds[][2] = {{"switch", "SWITCH PRO"}, {"hid", "HID PAD"}, {"xbox360", "XBOX 360"},
                                                {"xbox360w", "XBOX 360 WIRELESS"}, {"xboxone", "XBOX ONE"},
                                                {"xbox", "XBOX"}};
-        for (size_t j = 0; j < sizeof kinds / sizeof kinds[0]; j++)
-            if (!strcmp(v, kinds[j][0])) pad_kind[k] = kinds[j][1];
+        size_t j = 0;
+        while (j < sizeof kinds / sizeof kinds[0] && strcmp(v, kinds[j][0])) j++;
+        if (j == sizeof kinds / sizeof kinds[0]) {
+            fprintf(stderr, "PC_SCRIPT: %s=%s? It's switch, hid, xbox360, xbox360w, xboxone or xbox\n", what, v);
+            exit(2);
+        }
+        pad_kind[k] = kinds[j][1];
     }
     else if (!strcmp(what, "keydown") || !strcmp(what, "keyup")) usb_key((uint8_t)strtol(v, NULL, 16), what[3] == 'd');
+    else if (!strcmp(what, "type")) type_text(v);
+    else if (!strcmp(what, "typems")) {
+        if (atoi(v) < 2) { fprintf(stderr, "PC_SCRIPT: typems=%s? A key's time is 2 ms or more\n", v); exit(2); }
+        type_ms = (unsigned)atoi(v);
+    }
     else if (!strcmp(what, "mods")) {
         kb_count = 1;
         kb_mods = (uint8_t)strtol(v, NULL, 16);
@@ -357,6 +825,17 @@ static void event(const char *what, const char *v) {
     } else if (!strcmp(what, "midiin")) usb_midi_in(v);
     else if (!strcmp(what, "computer")) { computer_asks = !strcmp(v, "ask"); computer = !computer_asks && atoi(v) != 0; }
     else if (!strcmp(what, "snap")) snapshot(v);
+    else if (!strcmp(what, "net") && (!strcmp(v, "off") || !strcmp(v, "on"))) {
+        if (!CVUSB_NET) { fprintf(stderr, "PC_SCRIPT: net=%s, but the plugin has no NET (cvcart_features)\n", v); exit(2); }
+        net_unplugged = !strcmp(v, "off");
+        if (net_unplugged) net_close("unplugged (the script)");
+    }
+    else if (!strcmp(what, "pico") || !strcmp(what, "stick")) {
+        if (!CVUSB_PICO_UF2) { fprintf(stderr, "PC_SCRIPT: %s=%s, but the plugin has no PICO_UF2 (cvcart_features)\n", what, v); exit(2); }
+        drives_start();
+        if (what[0] == 'p') pico_plug(v);
+        else stick_plug(!strcmp(v, "on"));
+    }
     else if (SIM_EVENT(what, v)) {}
     else { fprintf(stderr, "PC_SCRIPT: what is \"%s=%s\"?\n", what, v); exit(2); }
 }
@@ -365,22 +844,34 @@ static void event(const char *what, const char *v) {
 // start, and between frames at each SDK call, so a USB or MIDI word lands
 // at its own millisecond (as near as the plugin's calls come), not on the
 // next frame. The console reads its controllers once a frame either way.
-static void script_step(uint64_t by) {
+static void script_words(uint64_t by) {
+    static unsigned last_ms;
     while (script_at && *script_at) {
-        char what[32], v[128] = "";
+        char what[32], v[512] = "";
         unsigned ms;
         int used = 0;
         if (sscanf(script_at, " %u:%31[a-z0-9]=%n", &ms, what, &used) < 2 || !used) { fprintf(stderr, "PC_SCRIPT: can't read \"%s\"\n", script_at); exit(2); }
+        if (ms < last_ms) {
+            fprintf(stderr, "PC_SCRIPT: %u:%s= comes after a word at %u ms. Put the words in time order\n", ms, what, last_ms);
+            exit(2);
+        }
+        last_ms = ms;
         if ((uint64_t)ms * 1000 > by) return;
         script_at += used;
         int n = 0;
-        while (script_at[n] && !isspace((unsigned char)script_at[n]) && n < 127) n++;
+        while (script_at[n] && !isspace((unsigned char)script_at[n]) && n < (int)sizeof v - 1) n++;
         memcpy(v, script_at, (size_t)n);
         v[n] = 0;
         script_at += n;
         while (isspace((unsigned char)*script_at)) script_at++;
         event(what, v);
     }
+}
+
+static void script_step(uint64_t by) {
+    type_step(by);
+    script_words(by);
+    type_step(by);
 }
 
 // ---- PNGs ------------------------------------------------------------------------
@@ -564,13 +1055,23 @@ void cvk_list(const uint8_t *list, size_t n, bool full, uint8_t seq) {
 }
 
 // the SDK's own cvs_update (test/run.sh renames it), watched
+#define CLASH_SHOWN 5
+static unsigned clash_updates, clash_runs;
 size_t sdk_cvs_update(cvs_t *s, cvs_draw_fn draw, void *ctx, uint8_t *list, size_t max, uint32_t now);
 size_t cvs_update(cvs_t *s, cvs_draw_fn draw, void *ctx, uint8_t *list, size_t max, uint32_t now) {
     cvs_seen = s;
     const uint32_t bad = s->full ? 0 : s->vdp.bad_segments;
     const size_t n = sdk_cvs_update(s, draw, ctx, list, max, now);
-    if (s->vdp.bad_segments > bad)
-        fail("%u 8-pixel runs were drawn with three colours or more: the console shows two", s->vdp.bad_segments - bad);
+    if (s->vdp.bad_segments > bad) {
+        // (the first few in full; a game drawn in lines can clash every frame,
+        // so the rest are counted, in one line at the end)
+        clash_updates++;
+        clash_runs += s->vdp.bad_segments - bad;
+        if (clash_updates <= CLASH_SHOWN)
+            fail("%u 8-pixel runs were drawn with three colours or more: the console shows two", s->vdp.bad_segments - bad);
+        else
+            fails++;
+    }
     return n;
 }
 
@@ -611,6 +1112,7 @@ static bool f_b2b;                      // the plugin's lists may run back to ba
 static uint64_t f_ticks;                // TV frames (NMIs) so far, for the console's clock
 static int64_t f_next = -1;             // T of the next list's first command, or -1: after the next NMI
 static uint32_t f_b2b_lists, f_b2b_min = UINT32_MAX, f_b2b_max, f_reruns;
+static uint32_t f_reruns_long;          // of them, lists longer than a frame: samples played twice
 static bool f_ran;                      // a list has run (one to run again)
 static struct { size_t n; uint8_t bytes[CVF_LIST_MAX]; } f_last;
 
@@ -738,6 +1240,7 @@ static void f_take(uint32_t t0, bool in_blank, uint32_t *real) {
         f_reruns++;
         f_run(f_last.bytes, f_last.n, t0, true, in_blank);
         f_cost(f_last.bytes, f_last.n, &c, false);
+        if (f_is_b2b(&c)) f_reruns_long++;      // (a short one again, an idle page's, plays nothing twice)
     } else {
         c.real = 54 + 52;               // an empty list (0, 0)
     }
@@ -865,6 +1368,14 @@ bool cvf_publish(const uint8_t *list, size_t n) {
 // ---- the launch block, the card --------------------------------------------------
 static cvl_t block;
 static bool launched;
+// CVL_BLOCK for the plugin (include/host_cvl.h): the 1K the menu leaves at
+// CVL_ADDR on the cart, the launch block at its start. All zeros without a
+// launch (PC_NO_LAUNCH), as a cold start's garbage would read: no block
+#if defined(_MSC_VER) && !defined(__clang__)
+__declspec(align(16)) unsigned char host_cvl_block[CVL_SIZE];
+#else
+_Alignas(16) unsigned char host_cvl_block[CVL_SIZE];
+#endif
 static int card_fd = -1;
 static cvsd_info_t sd_info = {.hc = true, .mb = 64, .khz = 25000, .name = "MAC"};
 
@@ -887,9 +1398,23 @@ bool cvsd_read(uint32_t lba, uint8_t *buf) {
     return card_fd >= 0 && pread(card_fd, buf, 512, (off_t)lba * 512) == 512;
 }
 
+// PC_CUT_WRITES=N: the power goes off after the card's first N writes: the
+// next one doesn't happen, and the run stops there (exit 3), as a cart
+// switched off at that moment. For trying a plugin's writes against power
+// cuts at every point (test/run.sh's net test does every N).
+static long cut_writes = -2;            // -2: not read yet, -1: none
+
 bool cvsd_write(uint32_t lba, const uint8_t *buf) {
     now_us += 3000;
     exit_watchdog();                    // (a write the watchdog cuts off doesn't happen)
+    if (cut_writes == -2) cut_writes = getenv("PC_CUT_WRITES") ? atol(getenv("PC_CUT_WRITES")) : -1;
+    if (cut_writes >= 0 && sd_info.wr_sectors >= (uint32_t)cut_writes) {
+        logline("power cut: the card's write %u (sector %u) didn't happen", (unsigned)sd_info.wr_sectors + 1, (unsigned)lba);
+        fflush(log_file);
+        printf("power cut after %ld card writes\n", cut_writes);
+        fflush(stdout);
+        _exit(3);
+    }
     sd_info.wr_sectors++;
     return card_fd >= 0 && pwrite(card_fd, buf, 512, (off_t)lba * 512) == 512;
 }
@@ -936,8 +1461,10 @@ static void launch(const char *id, const char *path) {
         block.file_clus = e.first_clus;
         block.file_contig = e.contig;
     }
+    if (getenv("PC_LIGHT_OFF") && atoi(getenv("PC_LIGHT_OFF"))) block.flags |= CVL_F_LIGHT_OFF;   // About this cart: Light Off
     cvl_seal(&block);
     launched = true;
+    memcpy(host_cvl_block, &block, sizeof block);
     need_n = 0;
     for (int k = 0; k < CVN_NEEDS && need_given[k] && *need_given[k]; k++) {
         static fs_t fs;
@@ -1020,6 +1547,14 @@ static cvmouse_t usb_mice;
 static struct { int n; uint8_t m[3]; } usb_mq[64];
 static int usb_mq_head, usb_mq_tail;
 static uint32_t usb_midi_dropped;
+#if CVUSB_MIDI_TIMED
+// MIDI_TIMED's queue and its timer (below)
+static uint8_t usb_tq_buf[4096];
+static cvmidiq_t usb_tq;
+static uint32_t usb_tq_lead;
+static repeating_timer_t usb_tq_timer;
+static void usb_tq_start(void);
+#endif
 
 static void usb_mode_now(cvusb_mode_t m) {
     if (m == usb_mode) return;
@@ -1112,6 +1647,9 @@ static void usb_midi_in(const char *hex) {
 void cvusb_start(void) {
     if (usb_mode != CVUSB_NONE) return;
     usb_t0 = now_us;
+#if CVUSB_MIDI_TIMED
+    usb_tq_start();
+#endif
     if (CVUSB_MIDI_OUT) {
         usb_mode = CVUSB_WAITING;
         logline("usb: looking for a computer");
@@ -1121,7 +1659,12 @@ void cvusb_start(void) {
 }
 
 void cvusb_host_now(void) {
-    if (CVUSB_HOST_FEATURES && (usb_mode == CVUSB_WAITING || usb_mode == CVUSB_ASKING)) usb_mode_now(CVUSB_HOST);
+    if (CVUSB_HOST_FEATURES && (usb_mode == CVUSB_WAITING || usb_mode == CVUSB_ASKING)) {
+#if CVUSB_MIDI_TIMED
+        cvmidiq_init(&usb_tq, usb_tq_buf, sizeof usb_tq_buf);   // as cvusb.c: nothing went to a computer
+#endif
+        usb_mode_now(CVUSB_HOST);
+    }
 }
 
 void cvusb_task(void) {
@@ -1130,7 +1673,7 @@ void cvusb_task(void) {
     const uint64_t dt = now_us - usb_t0;
     if (computer && dt >= 300000) usb_mode_now(CVUSB_DEVICE);
     else if (computer_asks && dt >= 700000 && dt < 60000000) usb_mode_now(CVUSB_ASKING);
-    else if (CVUSB_HOST_FEATURES && dt >= (computer_asks ? 60000000u : 1500000u)) usb_mode_now(CVUSB_HOST);
+    else if (CVUSB_HOST_FEATURES && dt >= (computer_asks ? 60000000u : 1500000u)) cvusb_host_now();
 }
 
 cvusb_mode_t cvusb_mode(void) { return usb_mode; }
@@ -1187,19 +1730,93 @@ int cvusb_midi_read(uint8_t msg[3]) {
     return n;
 }
 
-bool cvusb_midi_send(const uint8_t *m, uint32_t n) {
-    const bool to_computer = usb_mode == CVUSB_DEVICE && CVUSB_MIDI_OUT;
-    const bool to_device = usb_mode == CVUSB_HOST && CVUSB_MIDI_IN && usb_midi_dev;
-    if (!to_computer && !to_device) return false;
+// a message out: to the log (its first 16 bytes) and to the simulator's MIDI
+static void usb_midi_out(const uint8_t *m, uint32_t n, bool to_device) {
     char hex[3 * 16 + 1] = "";
     for (uint32_t k = 0; k < n && k < 16; k++) snprintf(hex + 3 * k, 4, " %02X", m[k]);
     logline("midi%s%s", hex, to_device ? " (to the MIDI device)" : "");
     midi_bytes += n;
     SIM_MIDI(m, n, to_device);
+}
+
+#if CVUSB_MIDI_TIMED
+// MIDI_TIMED as sdk/cvusb.c has it: the SDK's queue (cvmidiq.c), sent from a
+// 1 ms repeating timer at each message's stamp + lead. The models' timers
+// keep their times through sleeps and busy waits (above), so a busy
+// stretch made with busy_wait_us() is one the timer goes on through.
+
+static bool usb_tq_tick(repeating_timer_t *rt) {
+    (void)rt;
+    static uint8_t m[sizeof usb_tq_buf];
+    int n;
+    while ((n = cvmidiq_peek(&usb_tq, (uint32_t)now_us, usb_tq_lead, m, sizeof m)) != 0) {
+        if (n > 0) usb_midi_out(m, (uint32_t)n, usb_mode == CVUSB_HOST);
+        cvmidiq_pop(&usb_tq, (uint32_t)now_us, usb_tq_lead);
+    }
     return true;
 }
 
+static void usb_tq_start(void) {
+    cvmidiq_init(&usb_tq, usb_tq_buf, sizeof usb_tq_buf);
+    if (!usb_tq_timer.alarm_id) add_repeating_timer_us(-1000, usb_tq_tick, NULL, &usb_tq_timer);
+}
+
+void cvusb_midi_lead(uint32_t us) { usb_tq_lead = us; }
+uint32_t cvusb_midi_late_max(void) { return usb_tq.late_max; }
+
+bool cvusb_midi_send_at(uint32_t stamp, const uint8_t *m, uint32_t n) {
+    const bool to_computer = usb_mode == CVUSB_DEVICE && CVUSB_MIDI_OUT;
+    const bool to_device = usb_mode == CVUSB_HOST && CVUSB_MIDI_IN && usb_midi_dev;
+    if (!to_computer && !to_device) return false;
+    if ((to_device && n > 64 * 3) || !cvmidiq_push(&usb_tq, stamp, m, n)) {
+        usb_midi_dropped++;
+        return false;
+    }
+    return true;
+}
+
+bool cvusb_midi_send(const uint8_t *m, uint32_t n) { return cvusb_midi_send_at((uint32_t)now_us, m, n); }
+#else
+bool cvusb_midi_send(const uint8_t *m, uint32_t n) {
+    const bool to_computer = usb_mode == CVUSB_DEVICE && CVUSB_MIDI_OUT;
+    const bool to_device = usb_mode == CVUSB_HOST && CVUSB_MIDI_IN && usb_midi_dev;
+    if (!to_computer && !to_device) return false;
+    usb_midi_out(m, n, to_device);
+    return true;
+}
+#endif
+
 uint32_t cvusb_midi_dropped(void) { return usb_midi_dropped; }
+
+// ---- the heap, the watchdog, a stack to watch, the flash ---------------------------
+// What emulator plugins call beside the kernels, answered so they build and
+// run here as they are. Each is weak, so a plugin that defines one
+// itself keeps its version. The heap's figures are about what the cart has once
+// a plugin of a few hundred K is loaded; this computer's malloc has room.
+#if defined(__GNUC__) || defined(__clang__)
+#define HOST_WEAK __attribute__((weak))
+#else
+#define HOST_WEAK
+#endif
+#ifdef SIM_FREE_RAM
+#define HOST_FREE_RAM SIM_FREE_RAM
+#else
+#define HOST_FREE_RAM 307200
+#endif
+HOST_WEAK uint32_t cvheap_free(void) { return HOST_FREE_RAM; }
+HOST_WEAK uint32_t cvheap_largest(void) { return HOST_FREE_RAM; }
+HOST_WEAK uint32_t cvheap_reserve(void) { return HOST_FREE_RAM; }
+watchdog_hw_t host_watchdog_hw;
+HOST_WEAK void watchdog_enable(uint32_t delay_ms, bool pause_on_debug) {
+    (void)delay_ms;
+    (void)pause_on_debug;
+    host_watchdog_hw.ctrl |= WATCHDOG_CTRL_ENABLE_BITS;
+}
+HOST_WEAK void watchdog_update(void) {}
+HOST_WEAK bool watchdog_caused_reboot(void) { return false; }
+HOST_WEAK void cvd_stack(void *base, uint32_t bytes) { (void)base; (void)bytes; }
+HOST_WEAK uint32_t cvd_stack_used(void) { return 0; }
+HOST_WEAK bool cvxip_fast(void) { return true; }
 
 // ---- the PSRAM -------------------------------------------------------------------
 uint8_t host_psram[CVPSRAM_SIZE];
@@ -1223,20 +1840,28 @@ static void finish(void) {
     if (done) return;
     done = true;
     if (end_why) logline("%s held for 2 s", end_why);
+    if (CVUSB_PICO_UF2 && (drv[DRV_STICK].in || drv[DRV_STICK].reads || drv[DRV_STICK].writes))
+        logline("pico: the USB stick was read %u times and written %u times", drv[DRV_STICK].reads, drv[DRV_STICK].writes);
     if (k_on) k_frame();                // a list still out runs
     if (f_on) f_frame();
     if (f_b2b_lists)
-        logline("%u lists back to back, %u to %u T each by MAME's costs, %u run again", f_b2b_lists, f_b2b_min, f_b2b_max, f_reruns);
+        logline("%u lists back to back, %u to %u T each by MAME's costs, %u run again (%u of them lists of samples)", f_b2b_lists,
+                f_b2b_min, f_b2b_max, f_reruns, f_reruns_long);
     const bool returned = exit_run(k_exit, CVK_EXIT_MS, "cvk_on_exit") && exit_run(f_exit, CVF_EXIT_MS, "cvf_on_exit");
     if (returned) logline("%s: back to the menu, its bottom line \"%s\"", end_why ? "the controllers" : "RESET", note);
     else logline("%s: back to the menu where it was, with no note (the watchdog)", end_why ? "the controllers" : "RESET");
     if (k_on && cvs_seen && memcmp(k_vram, cvs_seen->vdp.vram, VRAM_SIZE)) fail("the console's VRAM isn't what the SDK thinks it is");
+    if (clash_updates > CLASH_SHOWN)
+        fail("and %u more screen updates drew three colours in an 8-pixel run (%u updates, %u runs in all)",
+             clash_updates - CLASH_SHOWN, clash_updates, clash_runs);
     snapshot("screen");
     printf("  %u ms, %u lists", (unsigned)(now_us / 1000), lists_sent);
     if (k_on) printf(", %u sound changes", sounds_sent);
     if (f_on) printf(" (%u taken in %u frames; longest: blank part %u T of %d, list %u T of %d), %u PSG bytes", f_taken, f_frames,
                      f_worst_vb, VBLANK_T, f_worst_all, FRAME_T, f_psg_bytes);
-    if (f_b2b_lists) printf(", %u lists back to back (%u to %u T each by MAME's costs, %u run again)", f_b2b_lists, f_b2b_min, f_b2b_max, f_reruns);
+    if (f_b2b_lists)
+        printf(", %u lists back to back (%u to %u T each by MAME's costs, %u run again, %u of them lists of samples)", f_b2b_lists,
+               f_b2b_min, f_b2b_max, f_reruns, f_reruns_long);
     if (midi_bytes) printf(", %u MIDI bytes", midi_bytes);
     printf(", note \"%s\"%s\n", note, fails ? " -- FAILED" : "");
     fclose(log_file);
