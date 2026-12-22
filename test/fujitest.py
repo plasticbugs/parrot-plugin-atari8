@@ -32,6 +32,13 @@
 #                     to list)", then FNTEST.ATR, the copy kept on the card.
 #   DIR/hostoff.xex   the same with no adapter: the note "(server out of
 #                     reach)", then the copy kept on the card.
+#   DIR/stream.xex    the netstream (FUJI $F0) to the echo server, TCP with
+#                     "REGISTER": the motor line on, STREAM_TEXT out of the
+#                     serial port (SEROUT) and back in (SERIN), "REGISTER"
+#                     first, the motor off, and "STOP". Then on again, and a
+#                     command with the motor on, which ends the stream; then
+#                     a stream to a port where nothing listens, which fails
+#                     (DSTATS 144). The same tones.
 #
 # The app key is creator $1234, app 1, key 2: the plugin keeps it in
 # /FujiNet/Settings/12340102.key, "HELLO PARROT".
@@ -45,14 +52,14 @@ ALT_ZONE = 'AEST-10AEDT,M10.1.0,M4.1.0/3'       # a program's: summer, UTC+11
 
 class Asm:
     """Just enough of a 6502 assembler for these programs."""
-    IMM = {'LDA': 0xA9, 'LDX': 0xA2, 'LDY': 0xA0, 'CMP': 0xC9, 'CPX': 0xE0, 'CPY': 0xC0}
+    IMM = {'LDA': 0xA9, 'LDX': 0xA2, 'LDY': 0xA0, 'CMP': 0xC9, 'CPX': 0xE0, 'CPY': 0xC0, 'AND': 0x29}
     ABS = {'LDA': 0xAD, 'STA': 0x8D, 'LDX': 0xAE, 'STX': 0x8E, 'LDY': 0xAC, 'STY': 0x8C,
            'JMP': 0x4C, 'JSR': 0x20, 'CMP': 0xCD}
     ABX = {'LDA': 0xBD, 'STA': 0x9D, 'CMP': 0xDD}
     ABY = {'LDA': 0xB9, 'STA': 0x99}
     REL = {'BNE': 0xD0, 'BEQ': 0xF0}
     ZP = {'LDA': 0xA5, 'CMP': 0xC5}
-    ONE = {'RTS': 0x60, 'INX': 0xE8, 'CLC': 0x18, 'SEC': 0x38, 'ASL': 0x0A}
+    ONE = {'RTS': 0x60, 'INX': 0xE8, 'CLC': 0x18, 'SEC': 0x38, 'ASL': 0x0A, 'SEI': 0x78, 'CLI': 0x58}
 
     def __init__(self, org):
         self.org = org
@@ -157,6 +164,10 @@ def program(steps, data, boot=False, fail_boot=False):
     tone_and_colour(a, 0, 0x34)
     a.op('LDA', 0, '#'); a.op('STA', AUDC1)
     for n, step in enumerate(steps, 1):
+        if callable(step[1]):               # code of the step's own (it jumps to fail)
+            a.op('LDA', n, '#'); a.op('STA', 'step')
+            step[1](a, n)
+            continue
         name, d, check, want = step[:4]
         again = len(step) > 4 and step[4]
         a.op('LDA', n, '#'); a.op('STA', 'step')
@@ -214,13 +225,15 @@ def program(steps, data, boot=False, fail_boot=False):
     a.label('spin_fail')
     a.op('JMP', 'spin_fail')
     for step in steps:
+        if callable(step[1]):
+            continue
         name, (dev, cmd, dstats, buf, length, aux1, aux2) = step[:2]
         a.label(name)
         a.data([dev, 1, cmd, dstats])
         a.word(buf)
         a.data([15, 0, length & 0xFF, length >> 8, aux1, aux2])
     for n, step in enumerate(steps, 1):
-        if step[2]:
+        if not callable(step[1]) and step[2]:
             a.label(f'want_{n}'); a.data(step[2][1])
     a.label('step'); a.data([0])
     a.label('tries'); a.data([0])
@@ -332,6 +345,106 @@ def mount_program(host, path, sector, lobby=False):
     return program(steps, data, boot=True, fail_boot=lobby)
 
 
+SEROUT = SERIN = 0xD20D
+IRQEN = IRQST = 0xD20E
+AUDF3, AUDF4, SKRES, PACTL, POKMSK = 0xD204, 0xD206, 0xD20A, 0xD302, 0x10
+STREAM_TEXT = b'PARROT NETSTREAM'
+
+
+def stream_out_in(sent, back):
+    """code for a step: POKEY set up as a netstream program has it (AUDF3
+    39, 19200 baud), the motor line on, sent out of SEROUT a byte at a
+    time (each when the last has gone: IRQST's output-ready bit), then
+    len(back) bytes from SERIN (IRQST's serial-input bit), 4 seconds at
+    most, compared with back; then the motor off. The IRQs stay off (SEI):
+    the bits are polled. With back empty: no byte may come in a second."""
+    def code(a, n):
+        a.op('JMP', f'go_{n}')
+        a.label(f'sent_{n}'); a.data(sent)
+        a.label(f'back_{n}'); a.data(back)
+        a.label(f'go_{n}')
+        a.op('SEI')
+        a.op('LDA', 39, '#'); a.op('STA', AUDF3)
+        a.op('LDA', 0, '#'); a.op('STA', AUDF4)
+        a.op('LDA', 0x28, '#'); a.op('STA', AUDCTL)
+        a.op('LDA', 0x13, '#'); a.op('STA', SKCTL); a.op('STA', SKRES)
+        a.op('LDA', 0x34, '#'); a.op('STA', PACTL)         # the motor on
+        a.op('LDA', 0x30, '#'); a.op('STA', IRQEN)         # serial in, output ready
+        a.op('LDX', 0, '#')
+        a.label(f'tx_{n}')
+        a.op('LDA', f'sent_{n}', 'x'); a.op('STA', SEROUT)
+        a.label(f'txw_{n}')
+        a.op('LDA', IRQST); a.op('AND', 0x10, '#'); a.op('BNE', f'txw_{n}')
+        a.op('LDA', 0x20, '#'); a.op('STA', IRQEN); a.op('LDA', 0x30, '#'); a.op('STA', IRQEN)
+        a.op('INX'); a.op('CPX', len(sent), '#'); a.op('BNE', f'tx_{n}')
+        a.op('LDA', 240 if back else 60, '#'); a.op('STA', 'tries')
+        a.op('LDX', 0, '#')
+        a.label(f'rx_{n}')
+        a.op('LDA', RTCLOK, 'z'); a.op('STA', 'tick')
+        a.label(f'rxw_{n}')
+        a.op('LDA', IRQST); a.op('AND', 0x20, '#'); a.op('BEQ', f'rxb_{n}')
+        a.op('LDA', RTCLOK, 'z'); a.op('CMP', 'tick'); a.op('BEQ', f'rxw_{n}')
+        a.op('STA', 'tick')
+        a.op('LDA', 'tries'); a.op('SEC'); a.data([0xE9, 1]); a.op('STA', 'tries')     # SBC #1
+        a.op('BNE', f'rxw_{n}')
+        a.op('JSR', 'motor_off')
+        if not back:                        # (a second, and nothing: all right)
+            a.op('JMP', f'done_{n}')
+            a.label(f'rxb_{n}')
+            a.op('JSR', 'motor_off'); a.op('JMP', 'fail')
+            a.label(f'done_{n}')
+            return
+        a.op('JMP', 'fail')
+        a.label(f'rxb_{n}')
+        a.op('LDA', SERIN); a.op('STA', 'rxbuf', 'x')
+        a.op('LDA', 0x10, '#'); a.op('STA', IRQEN); a.op('LDA', 0x30, '#'); a.op('STA', IRQEN)
+        a.op('INX'); a.op('CPX', len(back), '#'); a.op('BNE', f'rx_{n}')
+        a.op('JSR', 'motor_off')
+        a.op('LDX', 0, '#')
+        a.label(f'cmp_{n}')
+        a.op('LDA', 'rxbuf', 'x'); a.op('CMP', f'back_{n}', 'x'); a.op('BEQ', f'cmp_ok_{n}')
+        a.op('JMP', 'fail')
+        a.label(f'cmp_ok_{n}')
+        a.op('INX'); a.op('CPX', len(back), '#'); a.op('BNE', f'cmp_{n}')
+    return code
+
+
+def motor_on(a, n):
+    a.op('LDA', 0x34, '#'); a.op('STA', PACTL)
+
+
+def motor_off_sub(a, n):
+    """the subroutine motor_off (the motor off, POKEY's IRQs as the OS has
+    them, CLI), jumped over"""
+    a.op('JMP', 'past_motor_off')
+    a.label('motor_off')
+    a.op('LDA', 0x3C, '#'); a.op('STA', PACTL)
+    a.op('LDA', POKMSK, 'z'); a.op('STA', IRQEN)
+    a.op('CLI'); a.op('RTS')
+    a.label('past_motor_off')
+
+
+def stream_program(echo_port):
+    def enable(host, flags):
+        return host.encode() + b'\0' + bytes([flags, 39])
+    steps = [
+        ('motor_sub', motor_off_sub),
+        ('ns_on', (0x70, 0xF0, 0x80, 'f_reg', 64, echo_port >> 8, echo_port & 0xFF), None, 1),
+        ('ns_io', stream_out_in(STREAM_TEXT, b'REGISTER' + STREAM_TEXT)),
+        ('ns_stop', (0x70, 0xF0, 0x80, 'f_stop', 64, 0, 0), None, 1),
+        ('ns_again', (0x70, 0xF0, 0x80, 'f_tcp', 64, echo_port >> 8, echo_port & 0xFF), None, 1),
+        ('ns_motor', motor_on),
+        ('ns_cmd', (0x70, 0x3F, 0x40, 'scratch', 1, 0, 0), None, 1),        # a command, the motor on
+        ('ns_io2', stream_out_in(STREAM_TEXT, b'')),                         # (nothing back: it ended)
+        ('ns_none', (0x70, 0xF0, 0x80, 'f_none', 64, 0, 1), None, 144),     # port 1: nothing there
+    ]
+    data = [('f_reg', enable('127.0.0.1', 3).ljust(64, b'\0')),            # TCP, REGISTER
+            ('f_tcp', enable('127.0.0.1', 1).ljust(64, b'\0')),
+            ('f_stop', b'STOP'.ljust(64, b'\0')), ('f_none', enable('127.0.0.1', 1).ljust(64, b'\0')),
+            ('scratch', bytes(4)), ('rxbuf', bytes(32)), ('tick', bytes(1))]
+    return program(steps, data)
+
+
 def game_xex():
     """a game that's an .xex: the boot disk's tone (AUDF 54), and nothing
     else"""
@@ -374,6 +487,7 @@ if __name__ == '__main__':
     open(os.path.join(out, 'lobbymiss.xex'), 'wb').write(mount_program(host, 'fujiblast/atari/missing.atr', sector, True))
     open(os.path.join(out, 'lobbyxex.xex'), 'wb').write(mount_program(host, 'fujiblast/atari/game.xex', sector, True))
     open(os.path.join(out, 'game.xex'), 'wb').write(game_xex())
+    open(os.path.join(out, 'stream.xex'), 'wb').write(stream_program(int(sys.argv[2]) if len(sys.argv) > 2 else 0))
     # fnconfig.ini for fujitest.xex: the zone, and the time server (NTP_PORT in
     # the environment: test/run.sh's, on 127.0.0.1); always 4096 bytes, as the
     # plugin keeps it

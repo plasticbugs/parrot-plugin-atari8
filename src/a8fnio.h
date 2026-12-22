@@ -76,9 +76,28 @@ int fnio_wifi(fnio_wifi_t *w);
 int fnio_net(uint8_t unit, uint8_t cmd, uint8_t aux1, uint8_t aux2, const uint8_t *data, uint16_t len,
              uint8_t *reply, uint16_t want, uint16_t *got, bool *ack, uint8_t *status);
 
-// Give up on the call running, if one is
+// ---- the netstream (FUJI $F0, a8fuji.c) ------------------------------------------
+// One TCP or UDP connection, on a network unit the Atari isn't using, that
+// the Atari's serial port talks through. The stream's transactions and the
+// Atari's network commands share the adapter: one waits for the other, and
+// neither cancels the other.
+//
+// fnio_stream_open: the unit and its device spec ("N:TCP://host:port/"),
+// and reg to send "REGISTER" once connected: FNIO_BUSY until it is, then
+// FNIO_OK, or why not (as the other calls). fnio_stream_pump: on each pass
+// of the main loop, the bytes to send (out, n: *took of them taken) and
+// room for what came (in, room: *gave bytes). FNIO_OK; FNIO_BUSY while it
+// connects; FNIO_ERR while the connection is down (what is sent then is
+// dropped, and the next bytes connect it again, as a FujiNet does).
+// fnio_stream_close: the unit closed, in the background.
+int fnio_stream_open(uint8_t unit, const char *spec, bool reg);
+int fnio_stream_pump(const uint8_t *out, uint16_t n, uint16_t *took, uint8_t *in, uint16_t room, uint16_t *gave);
+void fnio_stream_close(void);
+
+// Give up on the call running, if one is (not the stream's)
 void fnio_cancel(void);
-// The Atari restarted, or the FujiNet was reset: every unit closed
+// The Atari restarted, or the FujiNet was reset: every unit closed, the
+// stream's too
 void fnio_reset(void);
 
 // The calls' own state, size bytes at mem (the FujiNet's, in PSRAM)

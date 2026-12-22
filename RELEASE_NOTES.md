@@ -1,3 +1,12 @@
+## 0.2.4
+
+- FujiNet's CONFIG waits a few seconds as it starts for the Wi-Fi adapter to come and join its network, as a FujiNet does when it's switched on. The servers then open with Return. Before, they often didn't open at all.
+- FujiNet's netstream is in. Games that keep a link open to their server through the serial port connect now. FujiBlast is one. Before, it said "NO ANSWER FROM fujinet.online".
+- The T in the FujiNet logo, shown as CONFIG loads, lost its stem and read as "FujiNe-". Thin light lines like it show now, and inverse text, such as CONFIG's key labels, is easier to read. Normal text and games look as before.
+- The network needs Parrot Wi-Fi 0.2.1 or later.
+
+## 0.1.3
+
 The first release. Atari 8-bit plays Atari 400, 800, XL and XE programs (.xex), disks (.atr) and cartridges (.car), and Atari 5200 games.
 
 - AltirraOS and Altirra BASIC are built in, so you don't need Atari's ROMs. If Atari's ROMs are in `/BIOS`, the plugin uses them instead. No games come with it.

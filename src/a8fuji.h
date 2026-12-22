@@ -29,6 +29,9 @@ void a8fuji_entry(const char *home);
 void a8fuji_poll(uint32_t end);
 // A command waits for the card or the network
 bool a8fuji_busy(void);
+// Each pass of the main loop, busy or not: the netstream's bytes to and
+// from the adapter, and when the adapter came
+void a8fuji_task(void);
 // The Atari was reset: a command it was waiting for is forgotten. Cold (the
 // power): the network units are closed too, as a FujiNet's are when the
 // Atari's power goes

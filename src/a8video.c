@@ -95,9 +95,17 @@ bool a8v_wants(void) { return nescv_wants_picture(&enc); }
 static inline uint8_t keep_left(uint8_t a, uint8_t p0, uint8_t p1, uint8_t b) {
     return p0 != p1 && p0 != a && p1 == b ? p0 : p1;
 }
-// and at the right end: p6 p7 between a (left of p6) and b (right of p7)
-static inline uint8_t keep_right(uint8_t a, uint8_t p6, uint8_t p7, uint8_t b) {
-    return p6 != p7 && p7 != b && p6 == a ? p7 : p6;
+// and at the right end: p6 p7 between a (left of p6) and b, c (right of
+// p7). A run of two across the groups' line (p7 and b the same, c not)
+// would be shown by neither end, each leaving it to the other. It's shown
+// here when it's lighter than p6: a line on a dark background, like the T
+// of the FujiNet logo as CONFIG loads, or the gap between two letters of
+// inverse text. A darker one stays out: the gap between letters of normal
+// text, whose letters stay as they were. (Pixels two wide, 160 across,
+// never make such a run.)
+static inline uint8_t keep_right(uint8_t a, uint8_t p6, uint8_t p7, uint8_t b, uint8_t c) {
+    if (p6 == p7 || p6 != a) return p6;
+    return p7 != b || (c != b && (p7 & 0x0E) > (p6 & 0x0E)) ? p7 : p6;
 }
 
 // one of the Atari's lines (384 colour numbers) as 256
@@ -112,7 +120,7 @@ static inline void line(const uint8_t *src, uint8_t *o) {
         o[2] = s[3];
         o[3] = s[4];
         o[4] = s[5];
-        o[5] = keep_right(s[5], s[6], s[7], s[8]);
+        o[5] = keep_right(s[5], s[6], s[7], s[8], s[9]);
     }
 }
 

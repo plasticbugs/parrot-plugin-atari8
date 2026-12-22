@@ -21,6 +21,12 @@
 // when the server can't be reached. A server is a TNFS server through the
 // cart's Wi-Fi adapter, and N1: to N8: are the adapter's (a8fnio_net.c).
 //
+// FujiNet's netstream (FUJI $F0, lib/device/sio/netstream.cpp) is here
+// too: a connection that the Atari's serial port talks through, raw, while
+// it holds the motor line on (atari800's POKEY and PIA hand the bytes and
+// the line over: pokey.c, pia.c, A8_FUJINET). Games that keep a link open
+// to their server use it: FujiBlast, for one.
+//
 // The commands it doesn't do get a NAK, as FujiNet's firmware gives any
 // command it doesn't know.
 #include <stdio.h>
@@ -41,6 +47,7 @@
 #include "atari.h"
 #include "binload.h"
 #include "memory.h"
+#include "pia.h"
 #include "sio.h"
 
 #include "a8clock.h"
@@ -59,6 +66,8 @@
 #define MODE_READ 1
 #define MODE_WRITE 2
 #define MODE_MOUNTED 0x40
+#define NS_RX    1024               // the netstream's bytes for the Atari, and from it (powers of 2)
+#define NS_TX    512
 
 // A disk into a drive, by the main loop (disk_step)
 typedef struct {
@@ -102,6 +111,8 @@ typedef struct {
     } ent[DIRMAX];
     uint16_t ord[DIRMAX];
     char names[DIRNAMES];
+    char ns_spec[96];               // the netstream's device spec ("N:TCP://host:port/")
+    uint8_t ns_rx[NS_RX], ns_tx[NS_TX];
     uint8_t local[];                // a8fnio_net.c's or a8fnio_local.c's (fnio_size())
 } fn_t;
 
@@ -525,7 +536,8 @@ static const cmd_t FUJI[] = {       // $70 (fujiCommandID.h); the rest are NAKed
     {0xF3, 0x80, 256, SLOW},        // WRITE_HOST_SLOTS
     {0xF2, 0x40, 304, QUICK},       // READ_DEVICE_SLOTS
     {0xF1, 0x80, 304, SLOW},        // WRITE_DEVICE_SLOTS
-    {0xEA, 0x40, 1, QUICK},         // GET_WIFI_ENABLED
+    {0xF0, 0x80, 64, SLOW},         // ENABLE_UDPSTREAM: the netstream
+    {0xEA, 0x40, 1, SLOW},          // GET_WIFI_ENABLED
     {0xE9, 0x00, 0, SLOW},          // UNMOUNT_IMAGE
     {0xE8, 0x40, 140, SLOW},        // GET_ADAPTERCONFIG
     {0xE6, 0x00, 0, QUICK},         // UNMOUNT_HOST
@@ -867,11 +879,116 @@ static uint32_t rnd(void) {
 
 static uint8_t units_open;          // the N: units the Atari has open ($71: bit 0)
 
-// A unit the Atari isn't using, for the clock's time server (N8: first)
+// ---- the netstream -----------------------------------------------------------------
+// FujiNet's netstream (netstream.cpp, sioFuji.cpp's sio_enable_netstream):
+// $70 $F0 names the host (aux1 and aux2 the port, high byte first) in a
+// 64-byte frame: the host, 0, flags (bit 0 TCP, else UDP; bit 1 send
+// "REGISTER"), AUDF3. "STOP" turns it off. Then, while the Atari holds the
+// motor line on, the bytes it sends out of the serial port go to the
+// connection, and what comes back goes into SERIN at the speed AUDF3 sets,
+// a byte at a time as the Atari takes them (none is lost). With the motor
+// off the serial port is SIO's, and the connection's bytes wait. A command
+// frame while the motor is on ends the stream, as on a FujiNet. A FujiNet
+// answers $F0 at once and connects after; this one answers once it's
+// connected, or with an error when it can't, so a game can say so at once.
+// The connection is a network unit of the adapter's that the Atari isn't
+// using, N8: first.
+enum { NS_OFF, NS_OPENING, NS_ON };
+static struct {
+    uint8_t state, unit;
+    bool motor;
+    uint16_t rx_in, rx_out, tx_in, tx_out;      // the rings in F (free-running)
+    uint32_t sent, got, dropped;                // bytes, for the trace
+} ns;
+int A8_FujiStreamOn;                // (sio.h) the serial port is the stream's: on, and the motor too
+
+static void stream_flag(void) { A8_FujiStreamOn = ns.state == NS_ON && ns.motor; }
+
+static void stream_off(void) {
+    if (ns.state != NS_OFF) {
+        TRACE("stream off: %u sent, %u got, %u dropped\n", (unsigned)ns.sent, (unsigned)ns.got, (unsigned)ns.dropped);
+        fnio_stream_close();
+    }
+    ns.state = NS_OFF;
+    ns.rx_in = ns.rx_out = ns.tx_in = ns.tx_out = 0;
+    stream_flag();
+}
+
+// A unit the Atari isn't using, for the clock's time server and the
+// netstream (N8: first; not the stream's)
 static uint8_t free_unit(void) {
     for (int u = 7; u >= 0; u--)
-        if (!(units_open & 1u << u)) return (uint8_t)(0x71 + u);
+        if (!(units_open & 1u << u) && !(ns.state != NS_OFF && ns.unit == 0x71 + u)) return (uint8_t)(0x71 + u);
     return 0;
+}
+
+static int stream_enable(void) {
+    const uint8_t *io = F->io;
+    char host[64];
+    const size_t n = strnlen((const char *)io, 63);
+    memcpy(host, io, n);
+    host[n] = 0;
+    const uint8_t flags = io[n + 1];
+    if (rq.step == 0) {
+        stream_off();
+        if (!strcmp(host, "STOP")) return 'C';
+        const unsigned port = (unsigned)(rq.aux1 << 8 | rq.aux2);
+        ns.unit = free_unit();
+        if (!host[0] || !ns.unit) return 'E';
+        snprintf(F->ns_spec, sizeof F->ns_spec, "N:%s://%s:%u/", flags & 1 ? "TCP" : "UDP", host, port ? port : 5004);
+        ns.state = NS_OPENING;
+        ns.sent = ns.got = ns.dropped = 0;
+        rq.step = 1;
+    }
+    const int r = fnio_stream_open(ns.unit, F->ns_spec, (flags & 2) != 0);
+    if (r == FNIO_BUSY) return 0;
+    if (r != FNIO_OK) {
+        TRACE("stream %s: can't (%d)\n", F->ns_spec, r);
+        ns.state = NS_OFF;
+        return 'E';
+    }
+    TRACE("stream on: %s, N%u:, AUDF3 %u\n", F->ns_spec, ns.unit - 0x70u, io[n + 2]);
+    ns.state = NS_ON;
+    stream_flag();
+    return 'C';
+}
+
+// Each pass of the main loop: bytes between the rings and the connection
+static void stream_pump(void) {
+    const uint16_t tx = (uint16_t)(ns.tx_in - ns.tx_out), rx = (uint16_t)(NS_RX - (uint16_t)(ns.rx_in - ns.rx_out));
+    const uint16_t tx_at = ns.tx_out & (NS_TX - 1), rx_at = ns.rx_in & (NS_RX - 1);
+    const uint16_t n = ns.state == NS_ON ? (tx < NS_TX - tx_at ? tx : (uint16_t)(NS_TX - tx_at)) : 0;
+    const uint16_t room = ns.state == NS_ON ? (rx < NS_RX - rx_at ? rx : (uint16_t)(NS_RX - rx_at)) : 0;
+    uint16_t took, gave;
+    fnio_stream_pump(F->ns_tx + tx_at, n, &took, F->ns_rx + rx_at, room, &gave);
+    ns.tx_out = (uint16_t)(ns.tx_out + took);
+    ns.rx_in = (uint16_t)(ns.rx_in + gave);
+    ns.sent += took;
+    ns.got += gave;
+}
+
+// atari800's side (sio.h): the motor line, a command frame, SEROUT, SERIN
+void A8_FujiMotor(int on) {
+    ns.motor = on != 0;
+    stream_flag();
+}
+void A8_FujiCommandFrame(void) {
+    if (A8_FujiStreamOn) {
+        TRACE("stream: a command frame with the motor on\n");
+        stream_off();
+    }
+}
+void A8_FujiStreamOut(UBYTE b) {
+    if ((uint16_t)(ns.tx_in - ns.tx_out) >= NS_TX) {
+        ns.dropped++;
+        return;
+    }
+    F->ns_tx[ns.tx_in++ & (NS_TX - 1)] = b;
+}
+int A8_FujiStreamWaiting(void) { return ns.rx_in != ns.rx_out; }
+int A8_FujiStreamIn(void) {
+    if (!A8_FujiStreamOn || ns.rx_in == ns.rx_out) return -1;
+    return F->ns_rx[ns.rx_out++ & (NS_RX - 1)];
 }
 
 static int clock_run(void) {
@@ -896,6 +1013,70 @@ static int clock_run(void) {
     if (r < 0) return 'E';
     const char *tz = (rq.cmd == 0x9A || rq.aux1 == 1) && F->alt_tz[0] ? F->alt_tz : F->tz;
     return a8clock_format(rq.cmd, tz, io, rq.len) ? 'C' : 'E';
+}
+
+// When the plugin started, when its USB port became a host, and when the
+// adapter came (0: not yet, or it isn't there), by time_us_32()
+// (a8fuji_task keeps host_at and adapter_at)
+static uint32_t started_at;
+#if CVUSB_NET
+static uint32_t host_at, adapter_at;
+#endif
+
+// GET_WIFI_ENABLED. CONFIG asks once, as it starts, and after a 0 it never
+// opens a server's folder (input.c: Return on a host that isn't SD does
+// nothing) until the Wi-Fi is connected from its adapter page (C, then C).
+// A FujiNet says 1, its setting, even while it's still joining its
+// network; CONFIG then waits for it on its connecting screen. Here the
+// adapter comes a few seconds after the plugin starts (the USB port's
+// host, then its HELLO), and joins its network after that, so the answer
+// waits, as a FujiNet that's starting would:
+//   - no adapter yet, while one may be coming: the port not a host yet, a
+//     serial device on it asked who it is, or nothing on it until ENUM_WAIT
+//     after it became a host (a device, through a hub, takes a moment);
+//     until ADAPTER_WAIT after the plugin started at most
+//   - an adapter that's just come (its Wi-Fi state not in yet), or joining:
+//     until JOIN_WAIT after it came
+// and never past HOLD_MAX from the command (CONFIG's timeout is 15 s).
+// Then 1 with a FujiNet adapter that's online or joining (CONFIG waits on
+// its connecting screen for one still joining); else 0 (no adapter, no
+// network saved on it, a join that failed: the hosts at once, the card's
+// SD host works, and the cart's own Wi-Fi setup is the one to use: CONFIG's
+// scan and password screens can't set the adapter up).
+#define ADAPTER_WAIT 8000000u
+#define ENUM_WAIT    4000000u
+#define KNOWN_AFTER  600000u        // the adapter's status, in after its HELLO
+#define JOIN_WAIT    10000000u
+#define HOLD_MAX     12000000u
+static int wifi_enabled(void) {
+    F->io[0] = 0;
+#if CVUSB_NET
+    const uint32_t t = time_us_32();
+    if (rq.step == 0) {
+        rq.k = t;
+        rq.step = 1;
+    }
+    const bool hold_ok = t - rq.k < HOLD_MAX;
+    cvnet_wifi_t w;
+    if (!cvnet_adapter() || !cvnet_wifi(&w)) {
+        cvnet_link_t l;
+        cvnet_link(&l);
+        const cvusb_mode_t m = cvusb_mode();
+        const bool coming = m == CVUSB_NONE || m == CVUSB_WAITING ? true
+                            : m != CVUSB_HOST                     ? false     // (a computer has the port)
+                            : l.port                              ? l.state == 1
+                                                                  : !host_at || t - host_at < ENUM_WAIT;
+        if (hold_ok && coming && t - started_at < ADAPTER_WAIT) return 0;
+        TRACE("wifi enabled: 0, no adapter (after %u ms)\n", (unsigned)((t - rq.k) / 1000));
+        return 'C';
+    }
+    const uint32_t since = adapter_at ? t - adapter_at : 0;
+    if (hold_ok && (since < KNOWN_AFTER || (w.state == CVNET_WIFI_JOINING && since < JOIN_WAIT))) return 0;
+    F->io[0] = (cvnet_adapter_features() & CVNET_FEAT_FUJI) &&
+               (w.state == CVNET_WIFI_ONLINE || w.state == CVNET_WIFI_JOINING);
+    TRACE("wifi enabled: %u (Wi-Fi state %u, after %u ms)\n", F->io[0], w.state, (unsigned)((t - rq.k) / 1000));
+#endif
+    return 'C';
 }
 
 static const char *host_of(int hs) { return hs >= 0 && hs < HOSTS && F->host[hs][0] ? F->host[hs] : NULL; }
@@ -931,6 +1112,7 @@ static int run(void) {
     }
     switch (rq.cmd) {
     case 0xFF:                                              // RESET: as if it had just started
+        stream_off();
         fnio_reset();
         units_open = 0;
         dir_open = false;
@@ -960,18 +1142,16 @@ static int run(void) {
         return 'C';
     }
     case 0xFB: return 'C';                                  // SET_SSID: the cart's menu sets up Wi-Fi
-    case 0xFA: {                                            // GET_WIFISTATUS: 3 connected, 6 not
-        adapter_t a;
-        adapter(&a);
-        io[0] = a.online ? 3 : 6;
+    case 0xFA: {                                            // GET_WIFISTATUS: 3 connected, 4 a join
+        io[0] = 6;                                          // failed, 6 not (yet)
+#if CVUSB_NET
+        cvnet_wifi_t w;                                     // (4: CONFIG's connecting screen stops)
+        if (cvnet_wifi(&w)) io[0] = w.state == CVNET_WIFI_ONLINE ? 3 : w.state == CVNET_WIFI_OFFLINE ? 4 : 6;
+#endif
         return 'C';
     }
-    case 0xEA: {                                            // GET_WIFI_ENABLED: only when online, so
-        adapter_t a;                                        // CONFIG never shows its Wi-Fi setup
-        adapter(&a);
-        io[0] = a.online;
-        return 'C';
-    }
+    case 0xEA: return wifi_enabled();                       // GET_WIFI_ENABLED
+    case 0xF0: return stream_enable();                      // the netstream
     case 0xE8:                                              // GET_ADAPTERCONFIG
     case 0xC4: {                                            // GET_ADAPTERCONFIG_EXTENDED
         fnio_wifi_t w;                                      // (the adapter asked: Parrot Wi-Fi 0.2.2)
@@ -1250,6 +1430,7 @@ static void deadline_set(void) {
 // a disk copy it was saving
 static void stop(void) {
     if (rq.state != R_RUN) return;
+    if (rq.dev == 0x70 && rq.cmd == 0xF0) stream_off();
     fnio_cancel();
     if (dj.step == DJ_SAVE) drop_copy();
     dj.step = DJ_START;
@@ -1390,6 +1571,10 @@ void a8fuji_init(void *state, bool mounted, uint8_t *lo, uint8_t *hi, void (*y)(
     if (card_ok) load_settings();
     else defaults();
     boot_config = false;
+    started_at = time_us_32();
+    memset(&ns, 0, sizeof ns);
+    ns.motor = PIA_CA2 == 0;
+    stream_flag();
 }
 
 void a8fuji_power_on(void) {
@@ -1422,9 +1607,20 @@ void a8fuji_poll(uint32_t end) {
 
 bool a8fuji_busy(void) { return F && rq.state == R_RUN; }
 
+void a8fuji_task(void) {
+    if (!F) return;
+#if CVUSB_NET
+    if (!host_at && cvusb_mode() == CVUSB_HOST) host_at = time_us_32() | 1;
+    if (!cvnet_adapter()) adapter_at = 0;
+    else if (!adapter_at) adapter_at = time_us_32() | 1;
+#endif
+    stream_pump();
+}
+
 void a8fuji_reset(bool cold) {
     if (!F) return;
     stop();
+    stream_off();
     if (cold) {
         fnio_reset();
         units_open = 0;

@@ -6,8 +6,8 @@
 // "downloaded" from it as it would be from the server. A network unit is an
 // echo: what N: is sent (W) comes back (R), with its count in the status
 // (S), until it's closed (C) or opened again (O). Any other command gets
-// FujiNet's "not implemented" (146). A build with NET has a8fnio_net.c
-// in this file's place.
+// FujiNet's "not implemented" (146). There's no netstream. A build with
+// NET has a8fnio_net.c in this file's place.
 #include "cvusb.h"
 #if !CVUSB_NET
 #include <stdio.h>
@@ -196,6 +196,19 @@ int fnio_net(uint8_t unit, uint8_t cmd, uint8_t aux1, uint8_t aux2, const uint8_
     }
     return FNIO_OK;
 }
+
+// The netstream: no network to stream to
+int fnio_stream_open(uint8_t unit, const char *spec, bool reg) {
+    (void)unit, (void)spec, (void)reg;
+    return FNIO_OFFLINE;
+}
+int fnio_stream_pump(const uint8_t *out, uint16_t n, uint16_t *took, uint8_t *in, uint16_t room, uint16_t *gave) {
+    (void)out, (void)in, (void)room;
+    *took = n;
+    *gave = 0;
+    return FNIO_ERR;
+}
+void fnio_stream_close(void) {}
 
 // No adapter: nothing known
 int fnio_wifi(fnio_wifi_t *w) {

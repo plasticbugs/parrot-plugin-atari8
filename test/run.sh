@@ -467,9 +467,11 @@ fuji_keys() {   # fuji_keys NAME [nopatch]
 if wanted atari8-fujinet; then fuji_keys atari8-fujinet; fi
 # FujiNet's CONFIG (A8_FUJINET_CONFIG=its autorun.atr, from FujiNet's
 # firmware, data/fs/atari/; not in this repo), started from the FujiNet
-# entry: its host and disk slot screens, then host 1 (SD, the card): the
-# folder ATARI8, test/fujitest.py's disk mounted in D1 to read, and the
-# Atari booted from it (!): its green screen and tone (AUDF 54).
+# entry, with no adapter: the Wi-Fi off (GET_WIFI_ENABLED 0) once the USB
+# port has had a while to find one; its host and disk slot screens, then
+# host 1 (SD, the card): the folder ATARI8, test/fujitest.py's disk mounted
+# in D1 to read, and the Atari booted from it (!): its green screen and
+# tone (AUDF 54).
 if wanted atari8-fujinet-config; then
     if [ -z "${A8_FUJINET_CONFIG:-}" ] || [ ! -f "$A8_FUJINET_CONFIG" ]; then
         echo "atari8-fujinet-config"; echo "  (skipped: A8_FUJINET_CONFIG names no file: FujiNet's CONFIG, autorun.atr)"
@@ -480,13 +482,16 @@ if wanted atari8-fujinet-config; then
             "$A8_FUJINET_CONFIG=/FujiNet/Atari 800/autorun.atr" "$out/fuji/entry=/ATARI8/(FujiNet).fuji"
         # keys (USB HID): 2B TAB, 28 RETURN, 51 down, 1E 1, 29 ESC, 3B F2 (OPTION)
         k() { printf '%s:keydown=%s %s:keyup=%s ' "$1" "$2" $(($1 + 60)) "$2"; }
-        sc="4000:snap=hosts $(k 4500 2B)5200:snap=devices $(k 5500 2B)$(k 6000 28)7500:snap=files $(k 8000 28)"
-        sc="${sc}9500:snap=atari8 $(k 10000 51)$(k 10500 28)11500:snap=slot $(k 12000 1E)$(k 12500 28)$(k 13000 28)"
-        sc="${sc}$(k 14000 29)15000:snap=mounted 15500:keydown=3B 15800:keyup=3B 18500:snap=booted"
+        sc="6000:snap=hosts $(k 6500 2B)7200:snap=devices $(k 7500 2B)$(k 8000 28)9500:snap=files $(k 10000 28)"
+        sc="${sc}11500:snap=atari8 $(k 12000 51)$(k 12500 28)13500:snap=slot $(k 14000 1E)$(k 14500 28)$(k 15000 28)"
+        sc="${sc}$(k 16000 29)17000:snap=mounted 17500:keydown=3B 17800:keyup=3B 20500:snap=booted"
         # shellcheck disable=SC2086
-        PC_CARD=$out/card-fujiconfig.cdr PC_OPEN="/ATARI8/(FujiNet).fuji" PC_END=20000 PC_SCRIPT="$sc" \
+        A8_FUJILOG=1 PC_CARD=$out/card-fujiconfig.cdr PC_OPEN="/ATARI8/(FujiNet).fuji" PC_END=22000 PC_SCRIPT="$sc" \
             run atari8-fujinet-config "$kit/src" $a8opts 'note "FujiNet XL 60/s' '!crashed|Won.t|Can.t' \
-            '!^ *(1[0-4]|[0-9])[0-9]{3} psg 81 0C 91' '^ *19[0-9]{3} psg 81 0C 91' 'back to the menu'
+            '!^ *(1[0-6]|[0-9])[0-9]{3} psg 81 0C 91' '^ *2[01][0-9]{3} psg 81 0C 91' 'back to the menu' \
+            2>"$out/atari8-fujinet-config.trace"
+        unset A8_FUJILOG
+        log_check "$out/atari8-fujinet-config.trace" '^ *[1-4][0-9]{3} wifi enabled: 0, no adapter' || status=1
         ini=$(card_file fujiconfig /FujiNet/Settings/fnconfig.ini)
         if printf '%s\n' "$ini" | grep -q '^path=/ATARI8/FNTEST.ATR$'; then echo "  fnconfig.ini on the card: slot 1 is /ATARI8/FNTEST.ATR"
         else echo "  FAIL: fnconfig.ini on the card has no path=/ATARI8/FNTEST.ATR"; status=1; fi
@@ -507,6 +512,69 @@ if wanted atari8-fujinet-config; then
     fi
 fi
 if wanted atari8-fujinet-serial; then fuji_keys atari8-fujinet-serial nopatch; fi
+# FujiNet's netstream (FUJI $F0): test/fujitest.py's stream program, on the
+# network above: a stream to the echo server with "REGISTER", the motor
+# line on, its text out of the serial port and back in after "REGISTER",
+# the motor off and "STOP"; on again, and a command with the motor on,
+# which ends it (nothing comes back after); then a port where nothing
+# listens, an error (144). All right: psg 82 08. Through the SIO patch, and
+# through the serial port (nopatch).
+fuji_stream() {     # fuji_stream NAME [nopatch]
+    mkdir -p "$out/fn-tnfs"
+    fuji_net_start
+    if [ -z "$fn_model" ]; then
+        echo "$1"; echo "  FAIL: test/wifi/build.sh didn't build the adapter's model"; status=1; return
+    fi
+    python3 -I "$kit/test/fujitest.py" "$out/fuji" "$fn_echo"
+    card "MS-DOS FAT32:MBRSPUD:$1" "$out/fuji/stream.xex=/ATARI8/STREAM.XEX"
+    [ "${2:-}" = nopatch ] && export A8_NOPATCH=1
+    # shellcheck disable=SC2086
+    A8_FUJILOG=1 PC_CARD=$out/card-$1.cdr PC_OPEN="/ATARI8/STREAM.XEX" PC_END=8000 \
+        run "$1" "$kit/src" $a8opts 'note "STREAM.XEX XL 60/s' 'psg 82 08 91' '!crashed|Won.t|Can.t' 'back to the menu' \
+        2>"$out/$1.trace"
+    unset A8_FUJILOG A8_NOPATCH
+    fuji_net_stop
+    log_check "$out/$1.trace" 'stream on: N:TCP://127.0.0.1:[0-9]+/, N8:' 'fuji 70 F0 00 00: C' \
+        'stream: a command frame with the motor on' 'fuji 70 F0 00 01: E' || status=1
+    grep -h 'stream off' "$out/$1.trace" | head -2 | sed 's/^ */  /'
+}
+if wanted atari8-fujinet-stream; then fuji_stream atari8-fujinet-stream; fi
+if wanted atari8-fujinet-stream-serial; then fuji_stream atari8-fujinet-stream-serial nopatch; fi
+# FujiNet's FujiBlast (A8_FUJIBLAST=its Atari disk, fujiblst.atr; not in
+# this repo) against test/fujiblast.py, a stand-in server on 127.0.0.1, its
+# app keys as FujiNet's lobby leaves them (the name, and the server
+# tcp://127.0.0.1:PORT/?table=blast4). Fire on its title: the room, over
+# the netstream. The stand-in must get HELLO and the game's credits (it
+# took the room's state), and its pings; Esc leaves the room for the list
+# of rooms, the stream stopped and started again.
+if wanted atari8-fujinet-blast; then
+    if [ -z "${A8_FUJIBLAST:-}" ] || [ ! -f "$A8_FUJIBLAST" ]; then
+        echo "atari8-fujinet-blast"; echo "  (skipped: A8_FUJIBLAST names no file: FujiBlast's fujiblst.atr)"
+    else
+        mkdir -p "$out/fn-tnfs"
+        fuji_net_start
+        rm -f "$out/fb-port" "$out/fujiblast.log"
+        fb_port=$(python3 -I -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+        python3 -I "$kit/test/fujiblast.py" "$fb_port" "$out/fujiblast.log" &
+        fb_pid=$!
+        printf 'PARROT' > "$out/fuji-name.key"
+        printf 'tcp://127.0.0.1:%s/?table=blast4' "$fb_port" > "$out/fuji-blast.key"
+        card "MS-DOS FAT32:MBRSPUD:fujiblast" "$A8_FUJIBLAST=/ATARI8/FUJIBLST.ATR" \
+            "$out/fuji-name.key=/FujiNet/Settings/00010100.key" "$out/fuji-blast.key=/FujiNet/Settings/00010110.key"
+        # shellcheck disable=SC2086
+        A8_FUJILOG=1 PC_CARD=$out/card-fujiblast.cdr PC_OPEN="/ATARI8/FUJIBLST.ATR" PC_END=26000 \
+            PC_SCRIPT="5000:snap=title 6000:joy=fire 6300:joy= 20000:snap=room 21000:keydown=29 21100:keyup=29 25500:snap=rooms" \
+            run atari8-fujinet-blast "$kit/src" $a8opts 'note "FUJIBLST.ATR XL 60/s' '!crashed|Won.t|Can.t' 'back to the menu' \
+            2>"$out/atari8-fujinet-blast.trace"
+        unset A8_FUJILOG
+        kill "$fb_pid" 2>/dev/null || true; wait "$fb_pid" 2>/dev/null || true
+        fuji_net_stop
+        log_check "$out/atari8-fujinet-blast.trace" 'stream on: N:TCP://127.0.0.1:[0-9]+/' '!stream .*: can' || status=1
+        log_check "$out/fujiblast.log" 'HELLO version 1 table blast4 name PARROT' 'sent the state' 'credit' 'ping' \
+            'tables listed' || status=1
+        echo "  the stand-in: $(grep -c credit "$out/fujiblast.log") credits, $(grep -c ping "$out/fujiblast.log") pings"
+    fi
+fi
 # A disk from a server: test/fujitest.py's host program sets host slot 2
 # to the TNFS server above, puts its /ATARI/FNTEST.ATR in D2, mounts it,
 # reads its first sector and D2's slot back, and lists /ATARI/ (the folder
@@ -555,6 +623,45 @@ if wanted atari8-fujinet-host; then
         # shellcheck disable=SC2086
         PC_CARD=$out/card-fujioffline.cdr PC_OPEN="/ATARI8/HOSTOFF.XEX" PC_END=4000 \
             run atari8-fujinet-offline "$kit/src" $a8opts 'note "HOSTOFF.XEX XL 60/s' 'psg 82 08 91' '!crashed|Won.t|Can.t' 'back to the menu'
+    fi
+fi
+# CONFIG and the adapter's Wi-Fi (A8_FUJINET_CONFIG, as for atari8-fujinet-config). CONFIG asks
+# if the Wi-Fi is on once, as it starts (GET_WIFI_ENABLED), and after a 0
+# never opens a server. The answer waits for an adapter that's coming, and
+# for one that's joining its network: an adapter plugged in 3 s after the
+# start (net=on), and one whose join takes 4 s (PC_REALTIME: the console's
+# clock no faster than this computer's). Each time CONFIG's host 2, the
+# TNFS server above, opens on Return (the model lists its folder).
+if wanted atari8-fujinet-wifi; then
+    if [ -z "${A8_FUJINET_CONFIG:-}" ] || [ ! -f "$A8_FUJINET_CONFIG" ]; then
+        echo "atari8-fujinet-wifi"; echo "  (skipped: A8_FUJINET_CONFIG names no file: FujiNet's CONFIG, autorun.atr)"
+    else
+        fuji_host_files
+        printf 'FujiNet\r\n' > "$out/fuji/entry"
+        k() { printf '%s:keydown=%s %s:keyup=%s ' "$1" "$2" $(($1 + 60)) "$2"; }
+        fuji_wifi() {   # fuji_wifi NAME SCRIPT: host 2 opened (51 down, 28 RETURN)
+            rm -f "$out/fn-model.log"
+            fuji_net_start
+            if [ -z "$fn_model" ]; then
+                echo "$1"; echo "  FAIL: test/wifi/build.sh didn't build the adapter's model"; status=1; return
+            fi
+            printf '[Host1]\nname=SD\n[Host2]\nname=127.0.0.1:%s\n' "$fn_tnfs" > "$out/fuji/wifi.ini"
+            card "MS-DOS FAT32:MBRSPUD:$1" "$A8_FUJINET_CONFIG=/FujiNet/Atari 800/autorun.atr" \
+                "$out/fuji/entry=/ATARI8/(FujiNet).fuji" "$out/fuji/wifi.ini=/FujiNet/Settings/fnconfig.ini"
+            # shellcheck disable=SC2086
+            A8_FUJILOG=1 PC_CARD=$out/card-$1.cdr PC_OPEN="/ATARI8/(FujiNet).fuji" PC_END=12000 \
+                PC_SCRIPT="$2 7000:snap=hosts $(k 7500 51)$(k 8000 28)11000:snap=server" \
+                run "$1" "$kit/src" $a8opts 'note "FujiNet XL 60/s' '!crashed|Won.t|Can.t' 'back to the menu' 2>"$out/$1.trace"
+            unset A8_FUJILOG
+            fuji_net_stop
+            log_check "$out/$1.trace" 'wifi enabled: 1' 'fuji 70 FA 00 00: C' 'fuji 70 F7 01 00: C' || status=1
+            log_check "$out/fn-model.log" 'tnfs dir: OPENDIRX' || status=1
+            grep -h 'wifi enabled' "$out/$1.trace" | sed 's/^ */  /'
+        }
+        fuji_wifi atari8-fujinet-wifi-plug "0:net=off 3000:net=on"
+        fn_opts="--join-ms 4000"; export PC_REALTIME=1
+        fuji_wifi atari8-fujinet-wifi-join ""
+        unset fn_opts PC_REALTIME
     fi
 fi
 # The same with an older server, without OPENDIRX (the adapter lists it

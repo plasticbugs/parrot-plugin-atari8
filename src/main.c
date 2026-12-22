@@ -316,6 +316,7 @@ int main(void) {
 #if CVUSB_NET
         cvnet_poll();
 #endif
+        if (ok) a8fuji_task();      // the netstream's bytes, each pass
         cvkey_t k;
         while (cvusb_key(&k)) a8in_key(&k);
         // never drop a list: the encoder counts on each one it made

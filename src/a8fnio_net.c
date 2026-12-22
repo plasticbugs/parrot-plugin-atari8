@@ -14,13 +14,18 @@
 // different call in the meantime cancels the one running.
 //
 // The adapter's limits: a FUJI payload is 320 bytes at most and an answer
-// 1,022, so a longer WRITE or READ goes as several transactions. A server's
+// 1,022, so a longer WRITE or READ goes as several transactions. The
+// netstream has a unit of its own, and its transactions take turns with
+// the Atari's: a call here waits while the stream's is out, and the stream
+// starts none while an Atari command runs. A server's
 // folder is listed with Parrot Wi-Fi 0.2.2 or later (CVNET_FEAT_TNFS_DIR):
 // with an older adapter fnio_dir answers FNIO_NOLIST.
 #include "cvusb.h"
 #if CVUSB_NET
 #include <stdio.h>
 #include <string.h>
+
+#include "pico/stdlib.h"
 
 #include "cvnet.h"
 #include "a8fnio.h"
@@ -50,9 +55,21 @@ typedef struct {
     char dir_url[300];
     uint8_t dir_buf[CVNET_DIR_BUF_MAX];
     cvnet_wifi_info_t info;         // cvnet_wifi_info()'s answer
+    // the netstream: its unit and state, the transaction it has out
+    uint8_t s_state;                // S_OFF, S_OPEN (to be sent), S_OPENING, S_REG, S_ON, S_DOWN, S_CLOSE
+    uint8_t s_unit, s_cmd;          // s_cmd: the transaction out ('O' 'W' 'S' 'R' 'C'), 0 none
+    bool s_reg, s_first;            // "REGISTER" to send; connecting the first time
+    int8_t s_why;                   // that failed: how (FNIO_ERR, FNIO_OFFLINE), for fnio_stream_open
+    uint16_t s_waiting;             // bytes waiting at the adapter (its last STATUS)
+    uint16_t s_have, s_at;          // a READ's bytes in s_buf, from s_at, not given yet
+    uint32_t s_polled, s_tried;     // time_us_32(): the last STATUS, the last OPEN
+    char s_spec[128];
+    uint8_t s_buf[512];             // a READ's bytes (cvnet_fuji() puts them here)
 } net_t;
 enum { D_NONE, D_OPENING, D_READING, D_OPEN };
+enum { S_OFF, S_OPEN, S_OPENING, S_REG, S_ON, S_DOWN, S_CLOSE };
 static net_t *N;
+static bool stream_idle(void);
 
 void fnio_init(void *mem) {
     N = mem;
@@ -265,6 +282,18 @@ int fnio_wifi(fnio_wifi_t *w) {
 }
 
 // ---- N1: to N8: -------------------------------------------------------------------
+// The units closed, as a FujiNet's are when it starts, once since the
+// adapter came or the Atari restarted. With events: the adapter says when
+// data comes to a unit (the netstream's).
+static int fuji_ready(void) {
+    if (N->reset_done) return FNIO_OK;
+    const int r = cvnet_fuji_reset(true);
+    if (r == CVNET_E_BUSY) return FNIO_BUSY;
+    if (r != CVNET_OK) return failed(r, &(cvnet_job_t){0});
+    N->reset_done = true;
+    return FNIO_OK;
+}
+
 static void net_done(void) {
     N->net_out = false;
     if (N->kind == K_NET) N->kind = K_NONE;
@@ -302,6 +331,7 @@ int fnio_net(uint8_t unit, uint8_t cmd, uint8_t aux1, uint8_t aux2, const uint8_
     *got = 0;
     *ack = true;
     *status = 1;
+    if (!stream_idle()) return FNIO_BUSY;     // (the stream's transaction first: its answer is coming)
     const bool same = N->kind == K_NET && N->unit == unit && N->cmd == cmd && N->aux1 == aux1 && N->aux2 == aux2;
     if (!same) {
         if (N->net_out) cvnet_fuji_cancel();
@@ -313,12 +343,8 @@ int fnio_net(uint8_t unit, uint8_t cmd, uint8_t aux1, uint8_t aux2, const uint8_
             *status = 203;          // FujiNet's "network down"
             return FNIO_OK;
         }
-        if (!N->reset_done) {       // the units closed, as a FujiNet's are when it starts
-            const int r = cvnet_fuji_reset(false);
-            if (r == CVNET_E_BUSY) return FNIO_BUSY;
-            if (r != CVNET_OK) return failed(r, &(cvnet_job_t){0});
-            N->reset_done = true;
-        }
+        const int r = fuji_ready();
+        if (r != FNIO_OK) return r;
         N->kind = K_NET;
         N->unit = unit, N->cmd = cmd, N->aux1 = aux1, N->aux2 = aux2;
         N->data = data, N->len = len, N->sent = 0;
@@ -381,6 +407,182 @@ void fnio_cancel(void) {
 
 void fnio_reset(void) {
     fnio_cancel();
+    if (N->s_cmd) cvnet_fuji_cancel();
+    N->s_cmd = 0;
+    N->s_state = S_OFF;             // (the reset closes its unit)
     N->reset_done = false;
+}
+
+// ---- the netstream ----------------------------------------------------------------
+#define S_POLL_US  20000u           // a STATUS this often, besides the adapter's events
+#define S_RETRY_US 2000000u         // a dropped connection, connected again no sooner
+
+// A transaction of the stream's: CVNET_BUSY when it went
+static int s_send(uint8_t cmd, const uint8_t *payload, uint16_t len, uint16_t want) {
+    cvnet_fuji_t t = {.unit = N->s_unit, .cmd = cmd};
+    if (cmd == 'O') {
+        t.nparam = 2, t.psize[0] = t.psize[1] = 1, t.pval[0] = 12, t.pval[1] = 0;     // read and write, no translation
+    } else if (cmd == 'W' || cmd == 'R') {
+        t.nparam = 1, t.psize[0] = 2, t.pval[0] = cmd == 'W' ? len : want;
+    } else {
+        t.nparam = 2, t.psize[0] = t.psize[1] = 1;
+    }
+    t.payload = len ? payload : NULL;
+    t.plen = len;
+    const int r = cvnet_fuji(&t, want ? N->s_buf : NULL, want);
+    if (r == CVNET_BUSY) N->s_cmd = cmd;
+    return r;
+}
+
+// The connection is down (or, while it connects the first time, failed: why)
+static void s_down(int why) {
+    N->s_state = S_DOWN;
+    N->s_waiting = 0;
+    if (N->s_first && !N->s_why) N->s_why = (int8_t)why;
+}
+
+// The answer to the stream's transaction, if it's in. True: none is out now.
+static bool stream_idle(void) {
+    if (!N->s_cmd) return true;
+    cvnet_fuji_answer_t a;
+    const int r = cvnet_fuji_answer(&a);
+    if (r == CVNET_BUSY) return false;
+    const uint8_t cmd = N->s_cmd;
+    N->s_cmd = 0;
+    const bool ok = r == CVNET_OK && a.answer == 0x06;
+    if (N->s_state == S_CLOSE) {    // (what it was for is over)
+        if (cmd == 'C' || r != CVNET_OK) N->s_state = S_OFF;
+        return true;
+    }
+    if (N->s_state == S_OFF || N->s_state == S_OPEN) return true;
+    switch (cmd) {
+    case 'O':
+        if (!ok) {
+            s_down(r == CVNET_OK ? (a.status == 203 ? FNIO_OFFLINE : FNIO_ERR) : failed(r, &(cvnet_job_t){0}));
+            break;
+        }
+        N->s_state = N->s_reg ? S_REG : S_ON;
+        if (!N->s_reg) N->s_first = false;
+        N->s_polled = time_us_32() - S_POLL_US;
+        break;
+    case 'W':
+        if (!ok) s_down(FNIO_ERR);
+        else if (N->s_state == S_REG) N->s_state = S_ON, N->s_first = false;
+        break;
+    case 'S':
+        if (!ok || a.len < 4) {
+            s_down(FNIO_ERR);
+            break;
+        }
+        N->s_waiting = (uint16_t)(N->s_buf[0] | N->s_buf[1] << 8);
+        if (!N->s_buf[2] && !N->s_waiting) s_down(FNIO_ERR);       // closed, and all of it read
+        break;
+    case 'R':
+        N->s_have = ok ? (a.len < sizeof N->s_buf ? a.len : (uint16_t)sizeof N->s_buf) : 0;
+        N->s_at = 0;
+        N->s_waiting = 0;           // (the next STATUS says what's left)
+        N->s_polled = time_us_32() - S_POLL_US;
+        break;
+    }
+    return true;
+}
+
+static int s_result(void) {
+    return N->s_state == S_ON ? FNIO_OK : N->s_state == S_DOWN ? FNIO_ERR : FNIO_BUSY;
+}
+
+int fnio_stream_open(uint8_t unit, const char *spec, bool reg) {
+    uint16_t took, gave;
+    if (N->s_state != S_OFF && N->s_unit != unit) {     // another unit's stream: closed first
+        fnio_stream_close();
+        fnio_stream_pump(NULL, 0, &took, NULL, 0, &gave);
+        if (N->s_state != S_OFF) return FNIO_BUSY;
+    }
+    if (N->s_state == S_OFF || N->s_state == S_CLOSE || (N->s_state == S_DOWN && !N->s_why) ||
+        strcmp(N->s_spec, spec) != 0) {
+        const int c = can(CVNET_FEAT_FUJI);
+        if (c != FNIO_OK) return c;
+        snprintf(N->s_spec, sizeof N->s_spec, "%s", spec);
+        N->s_unit = unit;
+        N->s_reg = reg;
+        N->s_first = true;
+        N->s_why = 0;
+        N->s_have = N->s_waiting = 0;
+        N->s_tried = time_us_32();
+        N->s_state = S_OPEN;        // (an OPEN closes the unit first; a CLOSE out ends first)
+    }
+    fnio_stream_pump(NULL, 0, &took, NULL, 0, &gave);
+    if (N->s_state == S_ON) return FNIO_OK;
+    if (N->s_why) {
+        const int w = N->s_why;
+        N->s_state = S_OFF;
+        N->s_why = 0;
+        return w;
+    }
+    return FNIO_BUSY;
+}
+
+int fnio_stream_pump(const uint8_t *out, uint16_t n, uint16_t *took, uint8_t *in, uint16_t room, uint16_t *gave) {
+    *took = *gave = 0;
+    if (N->s_state == S_OFF) return FNIO_ERR;
+    stream_idle();
+    if (N->s_have && room) {        // what a READ brought
+        const uint16_t k = N->s_have < room ? N->s_have : room;
+        memcpy(in, N->s_buf + N->s_at, k);
+        N->s_at = (uint16_t)(N->s_at + k);
+        N->s_have = (uint16_t)(N->s_have - k);
+        *gave = k;
+    }
+    const uint32_t t = time_us_32();
+    if (N->s_state == S_DOWN && n) {
+        *took = n;                  // dropped, as a FujiNet drops them; and connected again (not too often)
+        if (!N->s_first && t - N->s_tried >= S_RETRY_US) {
+            N->s_tried = t;
+            N->s_state = S_OPEN;
+        }
+    }
+    if (N->s_cmd || N->kind == K_NET) return s_result();       // (one out, or the Atari's command first)
+    if (N->s_state == S_OPEN || N->s_state == S_REG || N->s_state == S_ON || N->s_state == S_CLOSE) {
+        const int f = fuji_ready();
+        if (f == FNIO_BUSY) return s_result();
+        if (f != FNIO_OK) {
+            if (N->s_state == S_CLOSE) N->s_state = S_OFF;
+            else s_down(f);
+            return s_result();
+        }
+    }
+    int r = CVNET_BUSY;
+    switch (N->s_state) {
+    case S_OPEN:
+        r = s_send('O', (const uint8_t *)N->s_spec, (uint16_t)strlen(N->s_spec), 0);
+        if (r == CVNET_BUSY) N->s_state = S_OPENING;
+        break;
+    case S_REG: r = s_send('W', (const uint8_t *)"REGISTER", 8, 0); break;
+    case S_CLOSE: r = s_send('C', NULL, 0, 0); break;
+    case S_ON:
+        if (N->s_waiting && !N->s_have) {
+            r = s_send('R', NULL, 0, N->s_waiting < sizeof N->s_buf ? N->s_waiting : (uint16_t)sizeof N->s_buf);
+        } else if (n) {
+            const uint16_t k = n < CVNET_FUJI_PAYLOAD ? n : CVNET_FUJI_PAYLOAD;
+            r = s_send('W', out, k, 0);
+            if (r == CVNET_BUSY) *took = k;
+        } else if (!N->s_have && ((cvnet_fuji_events() & 1u << (N->s_unit - 0x71)) || t - N->s_polled >= S_POLL_US)) {
+            r = s_send('S', NULL, 0, 4);
+            if (r == CVNET_BUSY) N->s_polled = t;
+        }
+        break;
+    }
+    if (r != CVNET_BUSY && r != CVNET_E_BUSY) {     // (the adapter went)
+        if (N->s_state == S_CLOSE) N->s_state = S_OFF;
+        else s_down(failed(r, &(cvnet_job_t){0}));
+    }
+    return s_result();
+}
+
+void fnio_stream_close(void) {
+    if (N->s_state == S_OFF) return;
+    N->s_state = N->s_state == S_DOWN ? S_OFF : S_CLOSE;
+    N->s_have = N->s_waiting = 0;
+    N->s_why = 0;
 }
 #endif

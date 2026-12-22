@@ -191,7 +191,7 @@ static int POKEY_siocheck(void)
 		&& (POKEY_AUDCTL[0] & 0x28) == 0x28);
 }
 
-#ifdef NETSIO
+#if defined(NETSIO) || defined(A8_FUJINET)
 static int POKEY_serial_byte_delay(void)
 {
 	int divisor = POKEY_AUDF[POKEY_CHAN3];
@@ -202,7 +202,11 @@ static int POKEY_serial_byte_delay(void)
 	/* Match the existing SIO byte timing formula instead of forcing 19200 baud. */
 	return ((SIO_SERIN_INTERVAL * divisor - 1) / 0x28 + 1);
 }
-#endif /* NETSIO */
+#endif /* NETSIO || A8_FUJINET */
+#ifdef A8_FUJINET
+/* the FujiNet's netstream: the byte coming in SERIN is the stream's */
+static int serin_stream;
+#endif
 
 #ifndef SOUND_GAIN /* sound gain can be pre-defined in the configure/Makefile */
 #define SOUND_GAIN 4
@@ -300,6 +304,17 @@ void POKEY_PutByte(UWORD addr, UBYTE byte)
 		VOICEBOX_SEROUTPutByte(byte);
 #endif
 /* Netstream raw serial path: only active after Fuji enable + MOTOR + matching POKEY setup. */
+#ifdef A8_FUJINET
+		/* the FujiNet's netstream: the byte goes to its connection, as
+		   fast as AUDF3 sends it */
+		if (A8_FujiStreamOn) {
+			A8_FujiStreamOut(byte);
+			POKEY_DELAYED_SEROUT_IRQ = POKEY_serial_byte_delay();
+			POKEY_IRQST |= 0x08;
+			POKEY_DELAYED_XMTDONE_IRQ = POKEY_DELAYED_SEROUT_IRQ * 2 - 1;
+			break;
+		}
+#endif
 #ifdef NETSIO
 		if (netsio_enabled && netsio_netstream_active())
 			NetSIO_PutByte(byte);
@@ -578,8 +593,16 @@ void POKEY_Scanline(void)
 	if (POKEY_DELAYED_SERIN_IRQ > 0) {
 		if (--POKEY_DELAYED_SERIN_IRQ == 0) {
 #ifdef A8_FUJINET
+			int stream = -2;		/* -2: not the netstream's byte */
+			if (serin_stream) {
+				serin_stream = 0;
+				stream = A8_FujiStreamIn();	/* -1: the stream stopped meanwhile */
+			}
+			if (stream == -1)
+				;
+			else
 			/* the FujiNet's answer isn't ready: the byte waits a line */
-			if (SIO_A8_Hold())
+			if (stream == -2 && SIO_A8_Hold())
 				POKEY_DELAYED_SERIN_IRQ = 1;
 			else
 #endif
@@ -592,7 +615,11 @@ void POKEY_Scanline(void)
 #endif
 			{
 				/* Load a byte to SERIN - even when the IRQ is disabled. */
+#ifdef A8_FUJINET
+				POKEY_SERIN = stream >= 0 ? (UBYTE) stream : SIO_GetByte();
+#else
 				POKEY_SERIN = SIO_GetByte();
+#endif
 				if (POKEY_IRQEN & 0x20) {
 					if (POKEY_IRQST & 0x20) {
 						POKEY_IRQST &= 0xdf;
@@ -616,6 +643,15 @@ void POKEY_Scanline(void)
 			}
 		}
 	}
+#ifdef A8_FUJINET
+	/* the netstream's next byte, when the Atari has taken the last (its
+	   serial input IRQ on, none waiting): none is lost */
+	if (A8_FujiStreamOn && POKEY_DELAYED_SERIN_IRQ == 0 && (POKEY_IRQST & 0x20) && (POKEY_IRQEN & 0x20)
+		&& A8_FujiStreamWaiting()) {
+		POKEY_DELAYED_SERIN_IRQ = POKEY_serial_byte_delay();
+		serin_stream = 1;
+	}
+#endif
 #ifdef NETSIO
 	/* Check NetSIO for pending Rx bytes */
 	if (netsio_enabled && POKEY_DELAYED_SERIN_IRQ == 0 && (POKEY_IRQST & 0x20)) {

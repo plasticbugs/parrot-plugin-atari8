@@ -100,6 +100,9 @@ static void set_CA2(int value)
 	if (PIA_CA2 != value) {
 		/* The motor status has changed */
 		CASSETTE_TapeMotor(!value);
+#ifdef A8_FUJINET
+		A8_FujiMotor(value == 0);
+#endif
 #ifdef NETSIO
 		netsio_netstream_set_motor(value == 0);
 #endif

@@ -1145,6 +1145,8 @@ void SIO_Handler(void)
 	/* A real atari just adds the bytes and 0xff. The result could wrap.*/
 	/* XL OS: E99D: LDA $0300 ADC $0301 ADC #$FF STA 023A */
 #ifdef A8_FUJINET
+	/* a command frame: with the motor on, the netstream ends */
+	A8_FujiCommandFrame();
 	if (unit == 0x31 && ((cmd & 0x7f) == 0x53 || ((cmd & 0x7f) == 0x52 && sector == 1)))
 		A8_FujiBoot();
 #endif
@@ -1611,6 +1613,10 @@ static UBYTE Command_Frame(void)
 /* Enable/disable the command frame */
 void SIO_SwitchCommandFrame(int onoff)
 {
+#ifdef A8_FUJINET
+	if (onoff)
+		A8_FujiCommandFrame();
+#endif
 #ifdef NETSIO
 	if (netsio_enabled && netsio_netstream_active()) {
 		CommandIndex = 0;

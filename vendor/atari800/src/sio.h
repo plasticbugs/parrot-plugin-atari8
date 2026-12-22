@@ -34,6 +34,18 @@ int A8_FujiResult(UBYTE *data, int max, int *len);
 /* A8_FujiBoot: D1's status or first sector is asked for (a boot) */
 void A8_FujiBoot(void);
 int SIO_A8_Hold(void);
+/* The FujiNet's netstream: A8_FujiStreamOn while the serial port is the
+   stream's (the stream on, and the motor line). A8_FujiMotor (pia.c: the
+   motor line on or off), A8_FujiCommandFrame (a command frame: the command
+   line, or a call through the SIO patch), A8_FujiStreamOut (a byte written
+   to SEROUT), A8_FujiStreamWaiting (a byte for SERIN) and A8_FujiStreamIn
+   (it, or -1: none) */
+extern int A8_FujiStreamOn;
+void A8_FujiMotor(int on);
+void A8_FujiCommandFrame(void);
+void A8_FujiStreamOut(UBYTE byte);
+int A8_FujiStreamWaiting(void);
+int A8_FujiStreamIn(void);
 #endif
 extern char SIO_filename[SIO_MAX_DRIVES][FILENAME_MAX];
 
