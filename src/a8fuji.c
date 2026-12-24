@@ -29,6 +29,9 @@
 //
 // The commands it doesn't do get a NAK, as FujiNet's firmware gives any
 // command it doesn't know.
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE             // strnlen, with the computer's compiler
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
