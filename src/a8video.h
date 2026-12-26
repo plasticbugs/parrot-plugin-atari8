@@ -13,6 +13,16 @@ void *a8v_scratch(size_t n);
 void a8v_init(void);            // after the machine has started (its palette)
 uint8_t a8v_colour(int atari_colour);
 int a8v_top(void);              // the first of the Atari's 240 lines shown now
+// The view: automatic (at the start), squeezed (all of a playfield over 192
+// lines), or moved by the player, 8 lines a press
+enum { A8V_AUTO, A8V_SQUEEZE, A8V_UP, A8V_DOWN };
+void a8v_view(int key);         // A8V_SQUEEZE again: automatic
+void a8v_new_program(void);     // a cold start: a moved view is automatic again
+// a8view.c, for a8video.c: the next frame's lines, n (192 to 240) from
+// first; and after each whole frame, its playfield's first and last lines
+// (-1 for none)
+void a8v_lines(int *first, int *n);
+void a8v_follow(int first_pf, int last_pf);
 bool a8v_wants(void);           // the encoder takes a new picture now
 // Around each Atari frame: picture, whether the lines ANTIC draws are the
 // next picture; a8v_frame_end() then hands it over (border: the Atari's

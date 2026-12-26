@@ -11,11 +11,13 @@
 // whose display list puts its playfield higher or lower is followed: once
 // it has stayed put for half a second, the 192 lines move to cover it,
 // centred. One taller than 192 loses the same few lines at the top and
-// the bottom.
+// the bottom. The player can move the 192 lines, which stops the following,
+// or squeeze the picture, with lines left out: a8view.c.
 //
 // Across: each 8 pixels of the Atari's become 6 of the TMS9918's, so the
 // 320 fit in 240, from column 8 to 247, with the Atari's border colour
-// outside them. Of the 8 pixels, the middle 4 stay as they are, and the
+// outside them (or the 8 pixels more a side of a wide playfield, which is
+// all of it that atari800 draws). Of the 8 pixels, the middle 4 stay as they are, and the
 // two at each end become one. That loses nothing where it matters most:
 // - the Atari's own font draws its characters in the middle 6 columns of
 //   8 (columns 0 and 7 are the gap between letters), so 40-column text
@@ -48,11 +50,11 @@
 static nescv_t enc;
 static uint8_t lut[256];
 static uint8_t band[8][256];
-static int top = A8V_TOP;       // the first of the Atari's 240 lines shown
+static int show_top = A8V_TOP, show_n = 192;   // this frame's lines shown (a8view.c)
+static int row, next_y;         // the next line of the picture, and the Atari's line it is
 static int y;                   // the line ANTIC is on
 static bool drawing;            // this frame is the next picture
 static int first_pf, last_pf;   // this frame's first and last playfield lines
-static int moving;              // frames the playfield has been out of view
 enum { BLK = 1, MGRN, LGRN, DBLU, LBLU, DRED, CYAN, MRED, LRED, DYEL, LYEL, DGRN, MAG, GREY, WHITE };
 static const uint8_t TMS_OF[16][8] = {
     // brightness 0     2     4     6     8     A     C     E
@@ -87,7 +89,7 @@ void a8v_init(void) {
 
 uint8_t a8v_colour(int atari_colour) { return lut[atari_colour & 0xFF]; }
 
-int a8v_top(void) { return top; }
+int a8v_top(void) { return show_top; }
 
 bool a8v_wants(void) { return nescv_wants_picture(&enc); }
 
@@ -127,6 +129,9 @@ static inline void line(const uint8_t *src, uint8_t *o) {
 void a8v_frame_start(bool picture) {
     y = 0;
     drawing = picture;
+    a8v_lines(&show_top, &show_n);
+    row = 0;
+    next_y = show_top;
     first_pf = last_pf = -1;
 }
 
@@ -136,38 +141,18 @@ void A8_LineDone(const uint8_t *src, int playfield) {
         if (first_pf < 0) first_pf = y;
         last_pf = y;
     }
-    const int r = y - top;
-    y++;
-    if (!drawing || r < 0 || r >= 192) return;
+    if (y++ != next_y || !drawing) return;
+    const int r = row++;
+    next_y = row < 192 ? show_top + (2 * row + 1) * show_n / 384 : -1;
     line(src, band[r & 7]);
     if ((r & 7) == 7) nescv_band(&enc, r >> 3, &band[0][0], 256, lut);
 }
 
-// where the 192 lines should start, for the playfield this frame had
-static void follow(void) {
-    if (first_pf < 0) return;                       // nothing on the screen: stay
-    const int span = last_pf - first_pf + 1;
-    int want = top;
-    if (span <= 192) {
-        if (first_pf < top || last_pf >= top + 192) want = first_pf - (192 - span) / 2;
-    } else {
-        want = first_pf + (span - 192) / 2;
-    }
-    if (want < 0) want = 0;
-    if (want > A8_SCREEN_H - 192) want = A8_SCREEN_H - 192;
-    if (want == top) {
-        moving = 0;
-    } else if (++moving >= 30) {
-        top = want;
-        moving = 0;
-    }
-}
-
 bool a8v_frame_end(uint64_t index, int border) {
-    const bool whole = drawing && y >= top + 192;
+    const bool whole = drawing && row == 192;
     if (whole) nescv_band_done(&enc, index, lut[border & 0xFF]);
     drawing = false;
-    if (y == A8_SCREEN_H) follow();
+    if (y == A8_SCREEN_H) a8v_follow(first_pf, last_pf);
     return whole;
 }
 

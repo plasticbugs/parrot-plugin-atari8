@@ -111,6 +111,9 @@ int main(void) {
         const uint32_t passed = tv - seen;
         seen = tv;
         if (pass == BENCH_FROM) frames = pictures = 0, tv0 = tv;
+#ifdef BENCH_SQUEEZE
+        if (pass == BENCH_FROM / 2) a8v_view(A8V_SQUEEZE);
+#endif
         const uint32_t c0 = bench_cycles();
         memset(&a8_input, 0, sizeof a8_input);
         a8_input.key = AKEY_NONE;

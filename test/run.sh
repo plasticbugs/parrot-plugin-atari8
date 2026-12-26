@@ -343,6 +343,17 @@ if wanted atari8-5200; then
         '!^ *(7[5-9]|8[0-9]|9[0-9])[0-9]{2} psg (82 32|.* (CC 0F|CF 11))' \
         'the controllers: back to the menu'
 fi
+# The view's keys on the same cartridge: keypad 5 is CD 12, but not with both fire buttons
+# held (the picture squeezed), nor is a fire button (82 32) till all of them are let go
+if wanted atari8-view; then
+    python3 -I "$kit/test/a5200test.py" "$out/a5200test.a52"
+    card "MS-DOS FAT32:MBRSPUD:fat32" "$out/a5200test.a52=/ATARI8/TEST.A52"
+    # shellcheck disable=SC2086
+    PC_CARD=$out/card-fat32.cdr PC_OPEN="/ATARI8/TEST.A52" PC_END=8000 \
+        PC_SCRIPT="6000:joy=fire+fire2 6200:key=5 6400:key= 6600:joy=fire 6800:joy= 7000:key=5 7200:key=" \
+        run atari8-view "$kit/src" $a8opts '!^ *6[0-9]{3} psg .* CD 12' '^ *60[0-9]{2} psg 82 32' \
+        '!^ *6[3-9][0-9]{2} psg 82 32' '^ *7[01][0-9]{2} psg .* CD 12' 'back to the menu'
+fi
 # ---- the FujiNet (src/a8fuji.c) ----
 # card_file CARD /PATH: the file's bytes on the card image, on stdout (a Mac:
 # hdiutil; elsewhere mtools), or nothing if it isn't there

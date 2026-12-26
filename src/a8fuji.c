@@ -57,6 +57,7 @@
 #include "a8files.h"
 #include "a8fnio.h"
 #include "a8fuji.h"
+#include "a8video.h"
 
 #define HOSTS    8
 #define DISKS    8
@@ -1451,6 +1452,7 @@ static void overdue(void) {
 // mount the lobby again (the boot disk, while boot_config). Never while a
 // program runs, as the loader then answers every drive's reads.
 void A8_FujiBoot(void) {
+    if (!MEMORY_dGetByte(0x09) && MEMORY_dGetByte(0x244)) a8v_new_program();    // (another disk or game boots)
     if (F && drv[0].kind == DK_XEX && (boot_config || !drv[0].config) && !BINLOAD_start_binloading &&
         !MEMORY_dGetByte(0x09) && MEMORY_dGetByte(0x244))
         arm_xex();

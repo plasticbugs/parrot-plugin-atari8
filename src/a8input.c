@@ -16,6 +16,13 @@
 // and the keyboard's F4, P and F5, are too). # held half a second is START
 // and * PAUSE; tapped, they're # and * (hash_star()).
 //
+// The view (a8video.c), on either machine: both fire buttons of a controller
+// held, then 5 squeezes the picture (and back), 6 and 9 move it up and down,
+// 8 makes it automatic again. The Atari gets neither the key nor the fire
+// buttons from then until they're all let go (view_frame()). On a USB
+// keyboard they're F8, F9, F10 and F11, and a pad's right stick pressed in
+// squeezes.
+//
 // A USB pad: the d-pad or left stick and the bottom or right face button
 // are the joystick; + START, - SELECT, top button OPTION, left button
 // SPACE (a 5200's second button), L ESC, R RETURN. (Select and Start held
@@ -40,6 +47,7 @@
 #include "config.h"
 #include "akey.h"
 #include "a8plat.h"
+#include "a8video.h"
 #include "cvinput.h"
 #include "cvusb.h"
 
@@ -177,6 +185,11 @@ void a8in_key(const cvkey_t *k) {
         return;
     case 0x3F: kb_help = down; return;                           // F6
     case 0x40: case 0x48: kb_break = down; return;               // F7, Pause
+    case 0x41: case 0x42: case 0x43: case 0x44: {                // F8 to F11
+        static const uint8_t V[4] = {A8V_SQUEEZE, A8V_UP, A8V_DOWN, A8V_AUTO};
+        if (down) a8v_view(V[k->usage - 0x41]);
+        return;
+    }
     default: break;
     }
     if (!down) {
@@ -214,6 +227,24 @@ static int keyboard_frame(void) {
 static uint8_t stick_of(uint8_t joy) {     // the console's N E S W, low = pressed
     return (uint8_t)((joy & 1 ? 0 : A8_UP) | (joy & 2 ? 0 : A8_RIGHT) | (joy & 4 ? 0 : A8_DOWN) |
                      (joy & 8 ? 0 : A8_LEFT));
+}
+
+// Both fire buttons and 5, 6, 8 or 9: the view's keys. True while controller
+// n's keypad and fire buttons aren't the Atari's: from the key's press until
+// all of them are let go, so the view can be moved a few times in a row, and
+// letting one fire button go before the other isn't a shot.
+static bool view_frame(int n, uint8_t fire, int k) {
+    static int last[2] = {-1, -1};
+    static bool held[2];
+    const bool pressed = k != last[n];
+    last[n] = k;
+    if ((fire & 3) == 0 && pressed && (k == 5 || k == 6 || k == 8 || k == 9)) {
+        a8v_view(k == 5 ? A8V_SQUEEZE : k == 6 ? A8V_UP : k == 9 ? A8V_DOWN : A8V_AUTO);
+        held[n] = true;
+    } else if ((fire & 3) == 3 && k < 0) {
+        held[n] = false;
+    }
+    return held[n];
 }
 
 static int reset_frames;
@@ -333,6 +364,7 @@ void a8in_frame(const uint8_t joy[2], const uint8_t fire[2], const uint8_t key[2
     for (int n = 0; n < 2; n++) {
         in.stick[n] = stick_of(joy[n]);
         const int k = cvin_decode_key(key[n]);
+        if (view_frame(n, fire[n], k)) continue;
         // a 5200's START PAUSE RESET: both fire buttons and 1 2 3, or controller 2's 1 2 3
         // alone. The fire buttons held for it don't reach the game, nor for both fire
         // buttons and * (the cart's menu, held 2 seconds: the SDK's).
@@ -376,11 +408,14 @@ void a8in_frame(const uint8_t joy[2], const uint8_t fire[2], const uint8_t key[2
 #if CVUSB_PADS
     gamepad_t pads[CVUSB_PAD_MAX];
     bool have[CVUSB_PAD_MAX];
+    static uint32_t clicked;    // the pads whose right stick is pressed in
     for (int n = 0; n < CVUSB_PAD_MAX; n++) have[n] = cvusb_pad(n, &pads[n]);
     for (int n = 0; n < CVUSB_PAD_MAX; n++) {
         if (!have[n]) continue;
         const gamepad_t *p = &pads[n];
         const uint32_t b = p->buttons;
+        if (!(b & GP_RSTICK)) clicked &= ~(1u << n);
+        else if (!(clicked & 1u << n)) clicked |= 1u << n, a8v_view(A8V_SQUEEZE);
         uint32_t d = cvusb_pad_dirs(p);
         // a 5200: the d-pad's directions, or the left stick in proportion
         if (is5200 && !(b & (GP_UP | GP_DOWN | GP_LEFT | GP_RIGHT)) && stick_pots(p->lx, p->ly, &in.pot[2 * n]))

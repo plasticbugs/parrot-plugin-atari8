@@ -4,6 +4,7 @@
 # for PASSES of main.c's loop (default 900, the first 300 not counted) at
 # MHZ (150, or 200 for CLOCK 200): the time each pass takes, the Atari's
 # frames and the pictures a second, and the emulator's deepest stack.
+# SQUEEZE=1: with the picture squeezed (a8view.c).
 # Needs the kit's armcount venv (docs/testing.md): ARM_PY, or
 # ~/armcount-venv/bin/python3.
 set -e
@@ -26,8 +27,8 @@ for f in $core/*.c $core/roms/*.c; do
     esac
 done
 # shellcheck disable=SC2086
-tools/armcount/build.sh "$tmp/bench.elf" test/bench.c test/fujistub.c src/a8stubs.c src/a8files.c src/a8sound.c src/a8core.c src/a8roms.c $cold \
-    --hot $hot src/a8plat.c src/a8video.c lib/nescv/nescv.c -- -w -DHAVE_CONFIG_H -DNESCV_FAST_KEYS -DNESCV_MEMO_BITS=10 -DBENCH_MHZ=$mhz -I$core -Isrc
+tools/armcount/build.sh "$tmp/bench.elf" test/bench.c test/fujistub.c src/a8stubs.c src/a8files.c src/a8sound.c src/a8core.c src/a8roms.c src/a8view.c $cold \
+    --hot $hot src/a8plat.c src/a8video.c lib/nescv/nescv.c -- -w -DHAVE_CONFIG_H -DNESCV_FAST_KEYS -DNESCV_MEMO_BITS=10 -DBENCH_MHZ=$mhz ${SQUEEZE:+-DBENCH_SQUEEZE} -I$core -Isrc
 python3 -c "import struct,os,sys; open(sys.argv[2],'wb').write(struct.pack('<I', os.path.getsize(sys.argv[1]))); open(sys.argv[3],'wb').write(struct.pack('<I', int(sys.argv[4])))" \
     "$game" "$tmp/size" "$tmp/lists" "$lists"
 "$py" tools/armcount/armcount.py "$tmp/bench.elf" --lists $((lists + 7)) --from 300 --mhz $mhz \

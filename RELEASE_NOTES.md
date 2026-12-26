@@ -1,9 +1,6 @@
-Changes since 0.1.3:
+Changes since 0.2.5:
 
-- The plugin can be a FujiNet, the network adapter for Atari computers. FujiNet's CONFIG program runs on it, with disks from the card and from TNFS servers. The README has the setup.
-- FujiNet's game lobby and BBS programs work, and so do games that use FujiNet's network, such as Fujitzee and Blackjack.
-- For the network, the cart needs a Wi-Fi adapter with Parrot Wi-Fi 0.2.1 or later on the powered hub. Everything else works without one.
-- Thin light lines in text and logos show now, and inverse text is easier to read.
-- On a Collectorvision Phoenix, going back to the menu could leave a black screen for about 20 seconds. The menu comes back right away now. Update the cart to firmware 1.27 too, which has the same fix for the menu, ColecoVision and Movies.
+- See the lines a game draws past the ColecoVision's 192. Hold both fire buttons and press 5 to squeeze the whole picture in, 6 or 9 to move the view up or down, and 8 for the usual view. It works in 8-bit and 5200 games.
+- On a USB keyboard those are F8, F9, F10 and F11. On a USB pad, press the right stick in to squeeze.
 
-Source: https://github.com/plasticbugs/parrot-plugin-atari8/tree/v0.2.5
+Source: https://github.com/plasticbugs/parrot-plugin-atari8/tree/v0.2.6

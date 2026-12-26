@@ -32,6 +32,7 @@
 #include "ui.h"
 #include "a8plat.h"
 #include "a8fuji.h"
+#include "a8video.h"
 
 extern UBYTE *ANTIC_A8_spare;   // antic.c (A8_SPARE_RAM)
 
@@ -306,7 +307,7 @@ void a8_frame(bool draw) {
     }
     in_frame = true;
     switch (INPUT_key_code) {
-    case AKEY_COLDSTART: a8fuji_reset(true); Atari800_Coldstart(); break;
+    case AKEY_COLDSTART: a8v_new_program(); a8fuji_reset(true); Atari800_Coldstart(); break;
     case AKEY_WARMSTART: a8fuji_reset(false); Atari800_Warmstart(); break;
     default: break;
     }
