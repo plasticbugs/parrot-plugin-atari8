@@ -158,6 +158,35 @@ ARC_HOT __attribute__((noinline)) void arc_screen_span(arc_screen_t *s, unsigned
     if (was != vp && s->want_pat[a] == vp) s->vram_pat[a] = (uint8_t)~vp;
 }
 
+// Nothing known of the console's tables: each byte's copy made one no
+// picture wants (as the heal forgets a byte), and the names to go again.
+void arc_screen_unknown(arc_screen_t *s) {
+    for (unsigned i = 0; i < ARC_BYTES; i++) {
+        if (!s->want_col[i]) s->want_col[i] = ARC_BLACK << 4 | ARC_BLACK;      // (never drawn: black)
+        s->vram_col[i] = 0;
+        s->vram_pat[i] = (uint8_t)~s->want_pat[i];
+    }
+    s->names_done = false;
+    s->names_at = 0;
+    s->dirty = true;
+    s->bands = (1u << (ARC_BYTES / 256)) - 1;
+}
+
+// the same 8 pixels from two pattern and colour bytes?
+static inline bool same_pixels(uint8_t p1, uint8_t c1, uint8_t p2, uint8_t c2) {
+    const uint8_t f1 = c1 >> 4, b1 = c1 & 15, f2 = c2 >> 4, b2 = c2 & 15;
+    return (!(p1 & p2) || f1 == f2) && (!(p1 & ~p2 & 0xFF) || f1 == b2) &&
+           (!(~p1 & p2 & 0xFF) || b1 == f2) && (!(~p1 & ~p2 & 0xFF) || b1 == b2);
+}
+
+ARC_HOT __attribute__((noinline)) void arc_screen_span_bytes(arc_screen_t *s, unsigned a, uint8_t pat, uint8_t col) {
+    const uint8_t was = s->want_pat[a], vp = s->vram_pat[a], vc = s->vram_col[a];
+    if (same_pixels(pat, col, vp, vc)) { pat = vp; col = vc; }
+    s->want_pat[a] = pat;
+    s->want_col[a] = col;
+    if (was != vp && pat == vp) s->vram_pat[a] = (uint8_t)~vp;
+}
+
 void arc_screen_canvas(arc_screen_t *s, const uint8_t *px) {
     uint8_t c[8];
     for (int y = 0; y < ARC_H; y++)

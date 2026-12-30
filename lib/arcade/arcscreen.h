@@ -114,12 +114,25 @@ typedef struct {
 } arc_screen_t;
 
 void arc_screen_init(arc_screen_t *s);
+// Nothing is known of what the console shows: every byte of the tables
+// goes again, and the names. For a screen whose arc_screen_t was lent as
+// scratch (the ROMs read through it) and made again with
+// arc_screen_init(), or a screen something else drew on. Draw the picture
+// first; what isn't drawn comes out black. The sprites start again with
+// arc_screen_sprites().
+void arc_screen_unknown(arc_screen_t *s);
 
 // 8 pixels, TMS9918 colours 1-15, at byte a of the tables ((y / 8) * 256 +
 // (x / 8) * 8 + y % 8): the two colours the console shows for them, keeping
 // its colour byte where the pixels allow it. Then arc_screen_band(s, a / 256)
 // once a band is done (or arc_screen_done once the picture is).
 void arc_screen_span(arc_screen_t *s, unsigned a, const uint8_t c[8]);
+// The same for a run already made as the two bytes the console shows (a
+// pattern byte, and a colour byte with the foreground in the high
+// nibble), as a plugin keeps ready runs of a scrolling world. If the
+// console's bytes show the same 8 pixels (the colours swapped and the
+// pattern turned over, say), they stay, and nothing is sent.
+void arc_screen_span_bytes(arc_screen_t *s, unsigned a, uint8_t pat, uint8_t col);
 static inline void arc_screen_band(arc_screen_t *s, unsigned band) {
     s->bands |= 1u << band;
     s->dirty = true;

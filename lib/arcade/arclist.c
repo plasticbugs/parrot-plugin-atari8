@@ -113,3 +113,33 @@ size_t arc_pcm_list(uint8_t *buf, const arc_pcm_t *p, arc_fill_fn fill, void *ct
     }
     return arc_list_end(&l);
 }
+
+// arc_pcm_list with registers first (its loop the same: arc_pcm_list stays
+// as it was, so the plugins built on it don't change)
+size_t arc_pcm_list_regs(uint8_t *buf, const arc_pcm_t *p, const uint8_t *regs, int nregs, arc_fill_fn fill, void *ctx) {
+    arc_list_t l = {buf, 0, 0, 0, true};
+    for (int i = 0; i < nregs; i++) arc_list_reg(&l, regs[2 * i], regs[2 * i + 1]);
+    arc_list_end_blank(&l);
+    int taken = 0;
+    for (int k = 0; k < ARC_PCM_N; k++) {
+        uint8_t b[12];
+        int n = arc_pcm_bytes(p, k, b, &taken);
+        if (k + 1 < ARC_PCM_N) {
+            const uint32_t until = arc_pcm_at(k + 1);
+            const int avail = (int)until - (int)l.t - (ARC_PSG_T + ARC_PSG_BYTE_T * n);
+            for (int r = arc_pcm_align(avail, 1, 1); r > 0; r--) b[n++] = p->s[k][p->ns - 1];
+            arc_list_psg(&l, b, n);
+            fill(ctx, &l, until);
+        } else {
+            arc_list_psg(&l, b, n);
+        }
+    }
+    return arc_list_end(&l);
+}
+
+size_t arc_list_after(uint8_t *buf, const uint8_t *psg, int n) {
+    arc_list_t l;
+    arc_list_b2b(&l, buf);
+    if (n > 0) arc_list_psg(&l, psg, n);
+    return arc_list_end(&l);
+}

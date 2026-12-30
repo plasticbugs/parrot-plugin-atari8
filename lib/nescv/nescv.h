@@ -119,6 +119,30 @@ typedef struct {
     uint32_t t_max;
 } nescv_stats_t;
 
+#ifdef NESCV_SPRITES
+#define NESCV_SPR_MAX   20  // sprites a picture: three pictures' fit in the 64 patterns
+#define NESCV_SPR_SLOTS 64
+typedef struct {
+    uint8_t n;                 // sprites in it
+    uint8_t b[NESCV_SPR_MAX * 4 + 1];   // the attribute table: y, x, name, colour each, then $D0
+} nescv_sat_t;
+typedef struct {
+    bool on;                   // the registers are set
+    bool still;                // the picture going in has the cells on screen: only the sprites change
+    bool sat_in;               // its attributes are in the table not on screen
+    int front;                 // the attribute table on screen (0 $1B00, 1 $1B80)
+    nescv_sat_t shown, target, latest;
+    uint8_t pat[NESCV_SPR_SLOTS][32];   // what each pattern holds, or is to (dirty)
+    uint32_t hash[NESCV_SPR_SLOTS];     // of it (0: never used)
+    uint32_t age[NESCV_SPR_SLOTS];      // when a picture last asked for it
+    uint64_t dirty;            // patterns not in video RAM yet
+    uint8_t refresh_at;        // the next of the sprites on screen to send again
+    uint8_t resend_at;         // the same in lists with samples: a count, and where
+    uint16_t resend_pos;
+    uint8_t pcm_off;           // bytes of the item going in that lists with samples have sent
+} nescv_sprites_t;
+#endif
+
 typedef struct {
     uint8_t vram_names[2][NESCV_CELLS];  // the two name tables in VRAM
     int front;                 // the table on screen (R2 = 6 + front)
@@ -159,6 +183,14 @@ typedef struct {
     uint16_t refresh_at;
     uint8_t refresh_pass;
     uint8_t refresh_seen[3][256];
+#ifdef NESCV_SPRITES
+    nescv_sprites_t spr;
+#endif
+#ifdef NESCV_PCM
+    uint8_t pcm_off;           // bytes of uploads[up_head] the lists with samples have sent
+    uint32_t pcm_now;          // the list that sent them (now)
+    uint16_t pcm_resend;       // where sending the screen again has got to
+#endif
 } nescv_t;
 
 void nescv_init(nescv_t *e);
@@ -217,8 +249,52 @@ uint64_t nescv_next_shown(const nescv_t *e);
 // don't fit in what's left of NESCV_EXTRA_MAX.
 bool nescv_vram(nescv_t *e, uint16_t addr, const uint8_t *d, int n);
 bool nescv_reg(nescv_t *e, uint8_t r, uint8_t v);
+
+#ifdef NESCV_SPRITES
+// ---- sprites that come with a picture (-DNESCV_SPRITES) --------------------------
+// 16 x 16 sprites, one colour each, that belong to the picture they're given
+// with. Their patterns go in ahead, their attributes into a table that isn't
+// on screen, and the same vertical blank turns to the picture's names and
+// to its sprites, so the two never show apart. A picture whose cells are on
+// screen already costs only its sprites.
+//
+//   nescv_sprites_start(e);
+//   nescv_sprite(e, x, y, colour, rows);     each, the front one first
+//   nescv_band() ... nescv_band_done();      its picture, as ever
+//
+// A picture has the sprites given since the last nescv_sprites_start(). The
+// console shows four on a line and leaves out the rest: choosing is the
+// caller's. x 0-255, y 0-191, rows bit 15 on the left. False when there is
+// no room (NESCV_SPR_MAX): draw it into the picture instead.
+void nescv_sprites_start(nescv_t *e);
+bool nescv_sprite(nescv_t *e, int x, int y, uint8_t colour, const uint16_t rows[16]);
+#endif
+
 // tests: index entries whose slot doesn't hold their cell
 int nescv_check_index(const nescv_t *e);
+
+#ifdef NESCV_PCM
+// ---- lists with samples, back to back (-DNESCV_PCM) -----------------------------
+// For a machine that plays samples (a speech chip, a DAC): lists that run
+// back to back (porting.md, "Lists back to back"), each with lib/arcade's
+// ARC_PCM_N samples and the picture going in between them. Build
+// lib/arcade's arclist.c (and arcdac.c for the samples) with it.
+//
+//   while the samples play:   n = nescv_pcm_list(&enc, arc_dac_samples(&dac, s, ARC_PCM_N), list)
+//   then two lists of:        n = arc_list_after(list, psg, npsg)
+//   then as before:           n = nescv_tv_frame(&enc, psg, npsg, list)
+//
+// A list with samples starts wherever the last one ended, not in the
+// vertical blank, so: the registers (the flip to a finished picture, the
+// border, the caller's nescv_reg()s) go in its blank part, which is safe
+// anywhere (the first samples wait for them), and the flip can tear one
+// TV frame; the cells, the names and the caller's nescv_vram()s go between
+// the samples at 31 cycles a byte, a run in each gap, about 600 bytes a
+// list; and what's left of each gap sends the screen as it is again. A
+// picture takes about three times the lists it takes nescv_tv_frame.
+#include "arcade/arclist.h"
+size_t nescv_pcm_list(nescv_t *e, const arc_pcm_t *p, uint8_t *out);
+#endif
 
 // ---- the sound: the NES's APU as SN76489 bytes -------------------------------
 // Each TV frame, the APU's state after the NES frame: pulse 1 and 2 go to

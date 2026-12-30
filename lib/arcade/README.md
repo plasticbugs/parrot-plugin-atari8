@@ -81,6 +81,44 @@ for (;;) {
 arcade` runs it on the console's model and in MAME. `arcade-late` makes
 it late now and then, and checks the note's count against the model's.
 
+## Plain lists: tones and noise
+
+The loop above sends back-to-back lists with 100 samples each, so the
+board's sound plays as it is. The samples take most of a list's time. A
+plain list (`arc_screen_plain_list()`) has no samples and about three
+times the room for the picture: a whole new screen takes 7 plain lists
+and 21 with samples. Zaxxon's play area moves every other frame, and
+plain lists are what let it show every step.
+
+A plain list waits for the console's vertical blank, so there's one a
+TV frame (`ARC_FRAME_T`, 59,736 cycles), not one every
+`ARC_PCM_PERIOD_T` (60,359). `ARC_CYCLES_Q16()` and the lead in
+`arcrun.h` are for back-to-back lists. With plain lists, give
+`arc_run_start()` a frame's worth,
+`(uint64_t)ARC_FRAME_T * BOARD_HZ * 65536 / ARC_CONSOLE_HZ`, and a lead
+of 0. Or run one board frame for each list, as Zaxxon does. The game is
+then 0.1% slower than the arcade (59.92 frames a second for 60) and no
+frame goes unshown.
+
+The sound then comes from the console's chip, played as tones and noise.
+The plugin turns the board's sound into the SN76489's bytes for each
+list. Zaxxon's `zxsnd.c` makes its twelve sounds that way, since MAME
+plays recordings for them. Give the whole chip's bytes every list, so a
+byte the console misreads lasts one list.
+
+The bytes go at the start of the list, so the chip changes once a frame,
+60 times a second. A sweep moves in 60 steps a second, and a vibrato or
+a trill faster than about 30 Hz can't be played. Choose sounds that work
+in those steps: slides of a few semitones a frame, noise for engines
+and explosions, and beeps of whole frames. The noise can take its pitch
+from the third tone (silent itself), so a roar can rise and fall.
+Zaxxon's flight and explosions do that.
+
+Use plain lists when the picture needs the room and the board's sounds
+can be made again from tones and noise. A game whose sound is samples,
+a DAC or speech, or one that must sound like MAME, needs back-to-back
+lists.
+
 ## RAM
 
 The ROMs as they are on the chips are often more than the board needs
@@ -100,6 +138,21 @@ next is read over it. Popeye reads 70 KB that way through its 57 KB
 picture buffer: the program, text and PROMs, then the sprites. A ROM the
 board reads as it is can stay where it was loaded, with a pointer to it,
 if nothing else uses that place.
+
+Graphics ROMs can go straight into the PSRAM. Give each one a `to` in
+`CVPSRAM_CACHED` (after `cvpsram_init()`), and `arc_roms_need()` reads
+it there. Zaxxon keeps all of its ROMs in the PSRAM after its scaled
+world and copies only the CPU's program into SRAM, since the CPU reads
+it all the time. The characters, tiles and maps are read from the PSRAM
+when a picture is drawn. That saved about 75 KB of SRAM.
+
+The screen's copy can be lent as scratch before the game starts. An
+`arc_screen_t` is about 25 KB, and Spy Hunter reads its last ROMs through
+it. Afterwards, make it again with `arc_screen_init()`, draw what should
+show, and call `arc_screen_unknown()`. The console still shows whatever
+it showed, and the copy no longer says what that is, so every byte has
+to go again. A screen with sprites calls `arc_screen_sprites()` again
+too.
 
 A bench for `tools/armcount` has no card: it gets the user's zip with
 `--load bench_data=game.zip` into a fixed array. `arc_zip_size()` finds
@@ -134,6 +187,39 @@ a list's time:
   can't take a busy screen's changes that fast, and the time goes to the
   board instead.
 
+## A scrolling picture
+
+When the background scrolls, every run of the screen changes at each
+step. A picture made smaller also shimmers. The lines and columns left
+out are different ones at each step, so a line of the map comes and
+goes. What Zaxxon and Spy Hunter did about it:
+
+- **Scale the map, not the screen.** Make the smaller map once, fixed to
+  the map. The lines left out are then the same lines of the map
+  wherever it is on the screen, and the picture moves as one piece. Spy
+  Hunter keeps 4 of every 5 lines and columns, counted from the map's
+  edge, not the screen's. Zaxxon makes its whole world (4,096 x 256, at
+  3/4, with the board's diagonal shear) once at the start, in the PSRAM,
+  in pieces of 8 ms with a bar on the screen.
+- **Keep it as the console's bytes.** Zaxxon keeps every 8 x 1 run a
+  picture can need as its pattern and colour bytes (590 KB of the
+  PSRAM), and draws the background by copying 3,528 of them with
+  `arc_screen_span_bytes()`. No colours are chosen while the game runs.
+  Like `arc_screen_span()`, it keeps the console's bytes when they show
+  the same 8 pixels.
+- **Simple shapes cost fewer bytes.** The lists send only the bytes that
+  differ, and a scroll changes the bytes along the edges of shapes. Big
+  areas of one colour and edges along the scroll's direction stay the
+  same bytes as they move. Most of Zaxxon's floor lines run along the
+  flight. Spy Hunter draws its trees and the road's edges more simply
+  than the arcade so they can scroll. Draw a step and read
+  `arc_screen_backlog()` to see what it costs, against about 1,750 bytes
+  in a plain list and 585 in one with samples.
+- **Steps the lists can carry.** A step that needs more than a list is
+  shown over two and tears. `arcrun.h` holds the next picture back
+  until the last is all sent. Zaxxon's moves 2 pixels left and 1 down a
+  step.
+
 ## Sprites
 
 A board's moving characters can be the console's own 16x16 sprites, over
@@ -161,6 +247,40 @@ end back, a sprite's 4 bytes in one run. Only the changes go. The TMS9918
 shows 4 sprites on a line and no more: the plugin chooses which, and
 draws the rest into the picture. `arc_screen_shown()` and
 `arc_screen_wanted()` have the sprites in them.
+
+`arc_sprites_set()` sends the sprites it's given, as they are. Choosing
+them is the plugin's job. Zaxxon's `zxpic_sprites()` is an example:
+
+- **Four on a line.** Count each line's sprites as they're added, the
+  most important first (Zaxxon's: the enemy's shots, the plane, the
+  cross, the player's shots, the shadow). One that doesn't fit is drawn
+  into the picture.
+- **One colour each.** A console sprite has one colour. A board sprite
+  with more becomes one sprite for each colour, in the same place. When
+  its lines have room for fewer, fold the colours left out into the
+  first.
+- **Clipped.** Clear a sprite's rows outside the play area and over
+  anything it must not cover, such as the score panel. An x below 0
+  uses the early clock (down to -32).
+- **Drawn into the picture.** A sprite that didn't fit is drawn with the
+  background, in the next picture. The console's sprites move 60 times
+  a second, and the picture changes as often as the lists can carry it.
+
+```c
+uint8_t on_line[ARC_H + 16] = {0};
+for (each board sprite, the most important first) {
+    int room = 4;
+    for (int r = 0; r < 16; r++)
+        if (y + r >= 0 && y + r < ARC_H && 4 - on_line[y + r] < room) room = 4 - on_line[y + r];
+    if (room < 1) { draw_into_picture(it); continue; }
+    for (each of its colours, up to room) {
+        out[n] = (arc_sprite_t){x, y, colour, rows};    // rows clipped
+        for (int r = 0; r < 16; r++) if (y + r >= 0) on_line[y + r]++;
+        n++;
+    }
+}
+arc_sprites_set(&screen, out, n);
+```
 
 ## When the console misreads a byte
 
@@ -209,8 +329,8 @@ and every 4th list it sends the sprites' tables again a piece at a time:
 all the attributes, then each pattern a sprite shows, in turn. It never
 replaces a run of theirs. `lib/test.sh` breaks an attribute, a pattern a
 sprite shows and R1: all are right again in 20 lists.
-`tools/mame-heal.sh` checks the registers against the kernel's, so with
-sprites on, judge R1 against a clean run's.
+`tools/mame-heal.sh` judges the registers against a clean run's, so R1
+at $E2 passes, and it says which registers the plugin sets itself.
 
 A pattern byte the screen's copy of the console (`vram_pat`) has as
 wanted is on the console. The heal forgets a byte by making its copy
@@ -219,12 +339,25 @@ Before, a forgotten byte that came to be wanted as `~` what it was
 counted as sent, and the console showed it inverted until it changed or
 the heal came round to it again.
 
+`arc_screen_shown()` draws the screen's copy of the console. A byte the
+heal has forgotten has its copy made wrong on purpose (`~want`, and
+colour 0), so `arc_screen_shown()` shows it wrong until it's sent again,
+though the console most likely shows it right. A test that compares
+pictures with the heal on should use `arc_screen_wanted()`, or wait for
+`arc_screen_backlog()` to reach 0.
+
 ## A board model on the Mac
 
 A Mac model of the board that reads its ROMs from a zip in memory
-(`arc_roms_take_mem`) can build `arcroms.c` with `-DARC_ROMS_NO_CARD`.
+(`arc_roms_take_mem`) builds `arcroms.c` with `-DARC_ROMS_NO_CARD`.
 That leaves out `arc_roms_load()` and `arc_roms_need()`, so it needs the SDK's `swzip.c` and
-`-I sdk/firmware/revc/sdk`, but not `cvsd.h`'s file system.
+`-I sdk/firmware/revc/sdk`, but not `cvsd.h`'s file system or the menu's
+`cvsd_need()`. A model that links the whole of `arcroms.c` against stubs
+of fsro's functions instead, as some plugins' older ones do, breaks on
+`cvsd_need()` since `arc_roms_need()` came in (firmware 1.11's NEEDS):
+build it with `-DARC_ROMS_NO_CARD` and drop the stubs. `lib/dips`'s
+`dips.c` builds on its own for such a model; `dipscard.c` is the card's
+side and wants `cvsd_need()` too.
 
 ## The numbers
 
@@ -237,6 +370,13 @@ too for up to `ARC_PCM_BYTES_MAX` (520) sound bytes; a list has about
 450. The plugin's own count of a list must not start late: Time Pilot
 counted from cycle 357, came to 60,036, and MAME waited after most of its
 lists (`references/porting.md`, "Lists back to back").
+
+`arclist.h` has the pieces for a picture of another kind too:
+`arc_pcm_list()` takes a fill function that sends the picture between
+the samples, `arc_pcm_list_regs()` puts VDP registers in the blank part
+first, and `arc_list_after()` makes the two short lists that go after
+the samples, before a plain list. `tms9918/mirrorpcm.h` and `nescv`'s
+`NESCV_PCM` are built on them.
 
 A picture that changes more than a list can carry goes over several
 lists, and `arcrun.h` makes the next picture only once the console has
@@ -261,7 +401,9 @@ Parrot Cart contributors' own, under the kit's MIT license.
   count;
 - that sample k starts within 9 cycles of where it should;
 - the picture, through a model of the console's video RAM: plain lists,
-  lists with samples, the change from one to the other, any colours;
+  lists with samples, the change from one to the other, any colours,
+  runs given as the console's bytes (kept when they show the same
+  pixels), and a console whose tables are unknown;
 - the DAC's bytes;
 - the ROMs from stored and deflated zips, loose files, a wrong CRC-32, a
   file twice, and one too big;

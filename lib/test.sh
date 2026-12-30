@@ -10,7 +10,7 @@ out=$(mktemp -d "${TMPDIR:-/tmp}/parrotcart-lib.XXXXXX")
 trap 'rm -rf "$out"' EXIT
 flags="-std=c11 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=undefined -Wall -Wextra -Wno-missing-field-initializers"
 sdk=$kit/sdk/firmware/revc/sdk
-for t in z80 z80-compact z80-compact2 z80-refresh z80-idle z80lite sched mcs48 mb88 namco er2055 sp0250 ay8910 ay8910-small m6809 m6800 m6502 pokey avgdvg discrete discrete-float wsg scalen resnet dial nescv nescv-fast arcade tms9918 ay2sn; do
+for t in z80 z80-compact z80-compact2 z80-refresh z80-idle z80lite sched mcs48 mb88 namco er2055 sp0250 ay8910 ay8910-small m6809 m6800 m6502 pokey avgdvg discrete discrete-float wsg scalen resnet dial nescv nescv-fast nescv-pcm nescv-sprites arcade tms9918 ay2sn; do
     extra= src=$t
     case $t in
         z80-compact) src=z80 extra=-DZ80_COMPACT ;;
@@ -26,6 +26,8 @@ for t in z80 z80-compact z80-compact2 z80-refresh z80-idle z80lite sched mcs48 m
         discrete-float) src=discrete extra="-DDISCRETE_FLOAT -lm" ;;
         nescv) extra="$kit/lib/nescv/nescv.c" ;;
         nescv-fast) src=nescv extra="-DNESCV_FAST_KEYS $kit/lib/nescv/nescv.c" ;;
+        nescv-pcm) src=nescv extra="-DNESCV_PCM $kit/lib/nescv/nescv.c $kit/lib/arcade/arclist.c" ;;
+        nescv-sprites) src=nescv extra="-DNESCV_SPRITES -DNESCV_FAST_KEYS -DNESCV_PCM $kit/lib/nescv/nescv.c $kit/lib/arcade/arclist.c" ;;
         ay8910) extra=-lm ;;
         ay8910-small) src=ay8910 extra="-DAY8910_SMALL_3D=1 -lm" ;;
         tms9918) extra="$kit/lib/tms9918/tms.c $kit/lib/tms9918/mirror.c" ;;

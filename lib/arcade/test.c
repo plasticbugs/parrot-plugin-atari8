@@ -247,6 +247,43 @@ static void test_screen(arc_dac_t *dac) {
     CHECK(!memcmp(cpx, shown, sizeof px), "any colours: the console's picture isn't the one wanted");
     printf("lib/arcade: a picture in %d plain lists, the next in %d with samples\n", plain, pcm);
 
+    // runs given as the console's two bytes (arc_screen_span_bytes)
+    {
+        const unsigned a = 5 * 256 + 12 * 8 + 3;
+        const uint8_t vp = scr.vram_pat[a], vc = scr.vram_col[a];
+        // the same pixels the other way round: the console's bytes stay
+        arc_screen_span_bytes(&scr, a, (uint8_t)~vp, (uint8_t)(vc << 4 | vc >> 4));
+        arc_screen_band(&scr, a / 256);
+        CHECK(arc_screen_backlog(&scr) == 0 && scr.want_pat[a] == vp && scr.want_col[a] == vc,
+              "span bytes: the same pixels the other way round send %u bytes", (unsigned)arc_screen_backlog(&scr));
+        // other pixels: sent, and the console shows them
+        for (unsigned k = 0; k < 64; k++)
+            arc_screen_span_bytes(&scr, 2 * 256 + k * 3, (uint8_t)rnd(), (uint8_t)((1 + rnd() % 15) << 4 | (1 + rnd() % 15)));
+        arc_screen_band(&scr, 2);
+        CHECK(arc_screen_backlog(&scr) > 0, "span bytes: new runs send nothing");
+        lists_until_settled(false, NULL, 200);
+        console_picture(cpx);
+        arc_screen_wanted(&scr, shown);
+        CHECK(!memcmp(cpx, shown, sizeof px), "span bytes: the console's picture isn't the one wanted");
+        // a run still to go that comes back to the console's copy goes anyway
+        const uint8_t p2 = scr.vram_pat[a], c2 = scr.vram_col[a];
+        arc_screen_span_bytes(&scr, a, (uint8_t)~p2, c2 == 0x11 ? 0x22 : 0x11);
+        arc_screen_span_bytes(&scr, a, p2, c2);
+        arc_screen_band(&scr, a / 256);
+        CHECK(arc_screen_backlog(&scr) > 0, "span bytes: a run changed and changed back isn't sent again");
+        lists_until_settled(false, NULL, 200);
+        CHECK(arc_screen_backlog(&scr) == 0 && scr.vram_pat[a] == p2, "span bytes: the run changed back didn't settle");
+    }
+
+    // the console's tables unknown (the screen's copy lent as scratch): all of it goes again
+    memset(vram, 0x5A, sizeof vram);
+    arc_screen_unknown(&scr);
+    CHECK(arc_screen_backlog(&scr) == 2 * ARC_BYTES, "unknown: %u bytes to send, not all", (unsigned)arc_screen_backlog(&scr));
+    lists_until_settled(false, NULL, 400);
+    console_picture(cpx);
+    arc_screen_wanted(&scr, shown);
+    CHECK(!memcmp(cpx, shown, sizeof px), "unknown: the console's picture isn't the one wanted");
+
     CHECK(arc_nearest(0xFFFFFF, 0) == 15 && arc_nearest(0x000000, 0) == 1 && arc_nearest(0x808080, 0) == 14,
           "the nearest colours of white, black and grey");
     CHECK(arc_nearest(0xFFFFFF, 15) != 15, "the nearest but one");

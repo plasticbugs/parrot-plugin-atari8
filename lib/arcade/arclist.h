@@ -102,6 +102,18 @@ typedef void (*arc_fill_fn)(void *ctx, arc_list_t *l, uint32_t until);
 // so the runs come out to the cycle). Returns its length. arcscreen.h's
 // arc_screen_pcm_list is this with the picture's runs as the fill.
 size_t arc_pcm_list(uint8_t *buf, const arc_pcm_t *p, arc_fill_fn fill, void *ctx);
+// The same with nregs VDP registers first (regs: register, value pairs).
+// A back-to-back list's blank part has no time of its own, but registers
+// are safe in it wherever the beam is (114 cycles each): the first sample
+// waits for them, and the others keep their places. Up to 4 keep the first
+// sample ahead of the second.
+size_t arc_pcm_list_regs(uint8_t *buf, const arc_pcm_t *p, const uint8_t *regs, int nregs, arc_fill_fn fill, void *ctx);
+// After lists back to back, the next list doesn't start in the vertical
+// blank, and if it runs over the NMI the one after it doesn't either. So
+// make the first two lists after the samples stop these: sound bytes (n,
+// 0 for none) and nothing else, its blank part empty. The list after them
+// starts at an NMI again, as a plain list expects.
+size_t arc_list_after(uint8_t *buf, const uint8_t *psg, int n);
 // When sample k (0 to ARC_PCM_N - 1) of a back-to-back list starts, in its
 // count: evenly spaced but for the gap around the kernel, between lists
 static inline uint32_t arc_pcm_at(int k) {

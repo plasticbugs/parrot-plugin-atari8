@@ -69,6 +69,60 @@ register) at the start of the next list. `nescv_psg()` makes PSG bytes
 from a NES APU's state, for a NES-like sound chip. Everything else is in
 `nescv.h`.
 
+### With sprites
+
+Built with `-DNESCV_SPRITES`, a picture can bring the console's own
+sprites (16 x 16, one colour each), for a machine whose moving objects
+would lose colours in the two-colour cells. It takes about 3 KB of RAM
+more and 4 to 5 KB of code:
+
+```c
+if (nescv_wants_picture(&enc)) {
+    nescv_sprites_start(&enc);
+    for (each sprite, the front one first)
+        nescv_sprite(&enc, x, y, colour, rows);   // rows: 16 of 16 bits, bit 15 left
+    ... nescv_band() and nescv_band_done(), the picture without them
+}
+```
+
+The patterns go in ahead and the attributes into a table that isn't on
+screen, and the flip to the picture's names turns to its sprites too, in
+plain lists and in lists with samples. So the sprites and the background
+never show apart. If only the sprites move, only they are sent.
+
+The console shows four sprites on a line, and all 16 lines of a sprite
+count, the empty ones too. The caller chooses which ones, and draws the
+rest into the picture. Keep a choice for a second or so, or an object at
+the limit changes back and forth (the Intellivision plugin's
+`src/intvspr.c` has one way).
+
+### With samples
+
+Built with `-DNESCV_PCM` (and `lib/arcade/arclist.c`, `arcdac.c`),
+`nescv_pcm_list()` makes lists back to back with `lib/arcade`'s 100
+samples each (`references/porting.md`, "Lists back to back"), for a
+machine that plays a speech chip or a DAC:
+
+```c
+if (samples_playing) {
+    n = nescv_pcm_list(&enc, arc_dac_samples(&dac, s, ARC_PCM_N), list);
+    after = 2;
+} else if (after) {                 // two short lists, so the next starts in the blank
+    n = arc_list_after(list, psg, arc_dac_silence(&dac, psg));
+    after--;
+} else {
+    n = nescv_tv_frame(&enc, psg, npsg, list);
+}
+```
+
+Such a list starts wherever the last one ended, so the registers (the
+flip to a finished picture, the border, `nescv_reg()`'s) go in its blank
+part, safe anywhere, and the flip can tear one TV frame. The cells, the
+names and `nescv_vram()`'s go between the samples at 31 cycles a byte, a
+run in each gap; what's left of a gap sends the screen as it is again.
+That's about a third of what `nescv_tv_frame()` sends, so a picture
+takes about three times the lists, and pictures come half as often.
+
 ## Switches
 
 | Define | What |
@@ -77,6 +131,7 @@ from a NES APU's state, for a NES-like sound chip. Everything else is in
 | `NESCV_MEMO_BITS=N` | rows remembered, 2^N at 8 bytes each (12 by default: 32 KB). 10 saves 24 KB, at the cost of more rows worked out again |
 | `NESCV_LUTS` | `nescv_band_luts()`, four tables for a picture dithered as it goes in |
 | `NESCV_BESIDE` | `nescv_cells()`, `nescv_offer_cells()` and `nescv_prepare()`, for a picture made over several TV frames beside the encoder |
+| `NESCV_PCM` | `nescv_pcm_list()`, lists with samples (above) |
 
 ## Cost on the cart
 
@@ -87,10 +142,30 @@ the pictures in between are skipped. A third of the screen with more
 than 255 different cells keeps some cells' old look for a picture
 (`stats.held`).
 
-`lib/test.sh` runs its smoke test, `test.c`, with and without
-`NESCV_FAST_KEYS`: pictures go through the encoder, its lists run on a
-model of the console's video RAM, and the screen read back must match
-pixel for pixel.
+`bench.c` counts the lists' time with `tools/armcount`: a picture of
+made-up tiles scrolling a pixel a list.
+
+```sh
+tools/armcount/build.sh /tmp/nvbench.elf lib/nescv/bench.c --hot lib/nescv/nescv.c -- -DNESCV_FAST_KEYS
+tools/armcount/build.sh /tmp/nvpcm.elf lib/nescv/bench.c lib/arcade/arclist.c lib/arcade/arcdac.c \
+    --hot lib/nescv/nescv.c -- -DNESCV_FAST_KEYS -DNESCV_PCM -DBENCH_PCM
+~/armcount-venv/bin/python3 tools/armcount/armcount.py /tmp/nvpcm.elf --lists 600 --from 20 \
+    --print work_us_sum --print work_us_max --print work_count --print pictures
+```
+
+A list that starts no picture took 0.12 ms on average (0.31 ms at
+most) from `nescv_tv_frame()`, and 0.49 ms (0.60 ms) from
+`nescv_pcm_list()`, 0.40 ms of that the DAC and the samples' list. A
+list that starts a picture looks its cells up, which costs the same
+either way. In 580 lists, 92 pictures went to the console without
+samples and 44 with them.
+
+`lib/test.sh` runs its smoke test, `test.c`, as it is, with
+`NESCV_FAST_KEYS` and with `NESCV_PCM`: pictures go through the encoder,
+its lists run on a model of the console's video RAM, and the screen read
+back must match pixel for pixel. With `NESCV_PCM`, a picture and the
+caller's writes go in through lists with samples, each by the kernel's
+rules and as long as `lib/arcade` makes it, then the lists after them.
 
 ## License
 

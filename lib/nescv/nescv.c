@@ -227,7 +227,11 @@ int nescv_check_index(const nescv_t *e) {
 
 #define FRAME_T    (262 * 228)
 #define VBLANK_T   (70 * 228)
+#ifdef CVF_CTRL2                        // the kernel reads controller 2 too (cvframes_controller2())
+#define C_START    660
+#else
 #define C_START    480
+#endif
 #define C_RUN_VB   106
 #define C_BYTE_VB  23
 #define C_RUN_ACT  106
@@ -298,6 +302,8 @@ static void l_end_vblank(list_t *l) {
 
 #define PATTERNS 0x0000
 #define COLOURS  0x2000
+#define SPRITES  0x3800
+static bool target_done(const nescv_t *e);
 static const uint16_t NAMES[2] = {0x1800, 0x1C00};   // R2 = 6, 7
 
 void nescv_init(nescv_t *e) {
@@ -307,12 +313,13 @@ void nescv_init(nescv_t *e) {
     e->backdrop = 1;
     e->now = 1;
     e->refresh_pass = 1;
+#ifdef NESCV_SPRITES
+    e->spr.shown.b[0] = e->spr.target.b[0] = e->spr.latest.b[0] = 0xD0;
+#endif
 }
 
 bool nescv_wants_picture(const nescv_t *e) {
-    if (!e->has_target) return true;
-    return e->up_head == e->up_tail &&
-           !memcmp(e->target_names, e->vram_names[!e->front], NESCV_CELLS);
+    return !e->has_target || target_done(e);
 }
 
 // (Parrot Cart NGPC) 8 pixels that are colours 1-15 already, as the key:
@@ -502,6 +509,100 @@ bool nescv_offer_cells(nescv_t *e, const uint8_t (*cells)[16], uint32_t clash, u
 }
 #endif
 
+#ifdef NESCV_SPRITES
+// ---- the sprites (nescv.h) -------------------------------------------------------
+// (small, not fast: a few of each a picture)
+#if defined(__GNUC__) && !defined(__clang__)
+#define SPR_SMALL __attribute__((noinline, optimize("Os")))
+#else
+#define SPR_SMALL
+#endif
+static const uint16_t SATS[2] = {0x1B00, 0x1B80};    // R5 = $36, $37
+
+SPR_SMALL static uint64_t sat_slots(const nescv_sat_t *s) {
+    uint64_t m = 0;
+    for (int i = 0; i < s->n; i++) m |= 1ull << (s->b[i * 4 + 2] >> 2);
+    return m;
+}
+
+void nescv_sprites_start(nescv_t *e) {
+    e->spr.latest.n = 0;
+    e->spr.latest.b[0] = 0xD0;
+}
+
+SPR_SMALL bool nescv_sprite(nescv_t *e, int x, int y, uint8_t colour, const uint16_t rows[16]) {
+    nescv_sprites_t *const p = &e->spr;
+    nescv_sat_t *const l = &p->latest;
+    if (l->n >= NESCV_SPR_MAX || x < 0 || x > 255 || y < 0 || y > 191) return false;
+    uint8_t pat[32];
+    uint32_t h = 2166136261u;
+    for (int r = 0; r < 16; r++) {
+        pat[r] = (uint8_t)(rows[r] >> 8);
+        pat[16 + r] = (uint8_t)rows[r];
+        h = (h ^ rows[r]) * 16777619u;
+    }
+    h |= 1;
+    int slot = -1;
+    for (int k = 0; k < NESCV_SPR_SLOTS && slot < 0; k++)
+        if (p->hash[k] == h && !memcmp(p->pat[k], pat, 32)) slot = k;
+    if (slot < 0) {
+        // the one not used for longest that no picture has: there is one,
+        // with three pictures' at most
+        const uint64_t busy = sat_slots(&p->shown) | (e->has_target ? sat_slots(&p->target) : 0) | sat_slots(l);
+        for (int k = 0; k < NESCV_SPR_SLOTS; k++)
+            if (!(busy >> k & 1) && (slot < 0 || p->age[k] < p->age[slot])) slot = k;
+        memcpy(p->pat[slot], pat, 32);
+        p->hash[slot] = h;
+        p->dirty |= 1ull << slot;
+    }
+    p->age[slot] = e->now;
+    uint8_t *b = l->b + l->n++ * 4;
+    b[0] = (uint8_t)(y - 1);
+    b[1] = (uint8_t)x;
+    b[2] = (uint8_t)(slot << 2);
+    b[3] = colour & 15;
+    b[4] = 0xD0;
+    return true;
+}
+
+SPR_SMALL static bool sat_same(const nescv_sat_t *a, const nescv_sat_t *b) {
+    return a->n == b->n && !memcmp(a->b, b->b, (size_t)a->n * 4);
+}
+
+// the next thing the picture's sprites need in video RAM, or false
+SPR_SMALL static bool spr_next(const nescv_t *e, uint16_t *addr, const uint8_t **d, int *n) {
+    const nescv_sprites_t *const p = &e->spr;
+    if (p->sat_in) return false;
+    const uint64_t want = p->dirty & sat_slots(&p->target);
+    if (want) {
+        const int k = __builtin_ctzll(want);
+        *addr = (uint16_t)(SPRITES + k * 32);
+        *d = p->pat[k];
+        *n = 32;
+    } else {
+        *addr = SATS[!p->front];
+        *d = p->target.b;
+        *n = p->target.n * 4 + 1;
+    }
+    return true;
+}
+SPR_SMALL static void spr_sent(nescv_t *e, uint16_t addr) {
+    if (addr >= SPRITES) e->spr.dirty &= ~(1ull << ((addr - SPRITES) / 32));
+    else e->spr.sat_in = true;
+}
+
+// start()'s end: the picture's sprites are the ones given with it. True if
+// they are the ones on screen.
+SPR_SMALL static bool spr_start(nescv_t *e, bool still) {
+    nescv_sprites_t *const p = &e->spr;
+    p->target = p->latest;
+    p->still = still;
+    p->pcm_off = 0;
+    p->sat_in = sat_same(&p->target, &p->shown);
+    return p->sat_in;
+}
+#endif
+
 #ifndef NESCV_020
 // how far a cell's new look is from what it shows now: pattern bits that
 // differ, and 8 for each row whose colours differ (0-128)
@@ -516,6 +617,9 @@ NESCV_HOT static uint8_t look_change(const uint8_t *a, const uint8_t *b) {
 #endif
 
 #ifdef NESCV_020
+#ifdef NESCV_SPRITES
+#error "NESCV_020 has no sprites"
+#endif
 // start() as the NES plugin's 0.2.0 had it (5f32104), the last one seen
 // right on the console: a third out of free slots overwrites the least
 // recently shown slot on screen, and nothing is rewritten (no refresh()).
@@ -704,8 +808,13 @@ NESCV_HOT static void start(nescv_t *e) {
     e->target_clash = e->latest_clash;
     e->target_backdrop = e->latest_backdrop;
     e->has_target = true;
-    if (e->up_head == e->up_tail && e->target_backdrop == e->backdrop &&
-        !memcmp(e->target_names, front, NESCV_CELLS)) {
+    const bool still = e->up_head == e->up_tail && e->target_backdrop == e->backdrop &&
+                       !memcmp(e->target_names, front, NESCV_CELLS);
+#ifdef NESCV_SPRITES
+    if (spr_start(e, still) && still) {
+#else
+    if (still) {
+#endif
         // the picture on screen already: nothing to write
         e->has_target = false;
         e->shown_index = e->target_index;
@@ -715,13 +824,29 @@ NESCV_HOT static void start(nescv_t *e) {
 #endif
 
 static bool target_done(const nescv_t *e) {
+#ifdef NESCV_SPRITES
+    if (e->has_target && !e->spr.sat_in) return false;
+    if (e->has_target && e->spr.still) return true;
+#endif
     return e->has_target && e->up_head == e->up_tail &&
            !memcmp(e->target_names, e->vram_names[!e->front], NESCV_CELLS);
 }
 
 static void flip(nescv_t *e, list_t *l) {
-    e->front ^= 1;
-    l_reg(l, 2, (uint8_t)(6 + e->front));
+    bool names = true;
+#ifdef NESCV_SPRITES
+    nescv_sprites_t *const p = &e->spr;
+    if (!sat_same(&p->target, &p->shown)) {
+        p->front ^= 1;
+        l_reg(l, 5, (uint8_t)(SATS[p->front] >> 7));
+        p->shown = p->target;
+    }
+    names = !p->still;
+#endif
+    if (names) {
+        e->front ^= 1;
+        l_reg(l, 2, (uint8_t)(6 + e->front));
+    }
     e->backdrop = e->target_backdrop;
     if (e->vram_r7 != e->backdrop) {
         l_reg(l, 7, e->backdrop);
@@ -735,6 +860,20 @@ static void flip(nescv_t *e, list_t *l) {
     e->stats.flips++;
     e->stats.clash_rows += e->target_clash;
 }
+
+#ifdef NESCV_SPRITES
+#define FLIP_REGS 3
+// the first list: 16 x 16 sprites, at the kernel's tables (its attributes: none)
+SPR_SMALL static void spr_regs(nescv_t *e, list_t *l) {
+    if (e->spr.on) return;
+    e->spr.on = true;
+    l_reg(l, 1, 0xE2);
+    l_reg(l, 5, (uint8_t)(SATS[0] >> 7));
+    l_reg(l, 6, SPRITES >> 11);
+}
+#else
+#define FLIP_REGS 2
+#endif
 
 // bytes of a run that fit in what's left of the list (vblank part first)
 static int room(list_t *l, int want) {
@@ -758,6 +897,20 @@ static int room(list_t *l, int want) {
 #define REFRESH_STEPS (NESCV_ROWS + NESCV_CELLS)
 
 NESCV_HOT static void work(nescv_t *e, list_t *l) {
+#ifdef NESCV_SPRITES
+    uint16_t addr;
+    const uint8_t *d;
+    int n;
+    while (spr_next(e, &addr, &d, &n)) {
+        if (!fits(l, 1, (uint32_t)n)) {
+            if (l->vblank && fits_active(l, 1, (uint32_t)n)) l_end_vblank(l);
+            else return;
+        }
+        l_run(l, addr, d, n);
+        spr_sent(e, addr);
+    }
+    if (e->spr.still) return;
+#endif
     while (e->up_head != e->up_tail) {
         if (!fits(l, 2, 16)) {
             if (l->vblank && fits_active(l, 2, 16)) l_end_vblank(l);
@@ -789,6 +942,22 @@ NESCV_HOT static void work(nescv_t *e, list_t *l) {
     }
 }
 
+#ifdef NESCV_SPRITES
+// the sprites on screen again: one's pattern, or after the last the attributes
+SPR_SMALL static void spr_refresh(nescv_t *e, list_t *l) {
+    nescv_sprites_t *const p = &e->spr;
+    const int k = p->refresh_at <= p->shown.n ? p->refresh_at : 0;
+    const int slot = k < p->shown.n ? p->shown.b[k * 4 + 2] >> 2 : 0;
+    const int n = k < p->shown.n ? 32 : p->shown.n * 4 + 1;
+    if (!fits(l, 1, (uint32_t)n) && l->vblank && fits_active(l, 1, (uint32_t)n)) l_end_vblank(l);
+    if (!fits(l, 1, (uint32_t)n)) return;
+    if (k < p->shown.n) l_run(l, (uint16_t)(SPRITES + slot * 32), p->pat[slot], n);
+    else l_run(l, SATS[p->front], p->shown.b, n);
+    p->refresh_at = (uint8_t)(k + 1);
+    e->stats.refreshed += (uint32_t)n;
+}
+#endif
+
 #ifndef NESCV_020
 // What's on screen, written again as it is, with the time a list has left:
 // a row of names, or a cell's slot (each slot once a pass), a step at a
@@ -799,6 +968,9 @@ NESCV_HOT static void refresh(nescv_t *e, list_t *l) {
     if (e->has_target && e->up_head != e->up_tail) return;   // the picture's own cells first
     const uint32_t end = l->t + REFRESH_T;
     const uint8_t *front = e->vram_names[e->front];
+#ifdef NESCV_SPRITES
+    spr_refresh(e, l);
+#endif
     for (int n = 0; n < REFRESH_STEPS; n++) {
         const int k = e->refresh_at;
         if (k < NESCV_ROWS) {
@@ -883,6 +1055,9 @@ NESCV_HOT size_t nescv_tv_frame(nescv_t *e, const uint8_t *psg, int npsg, uint8_
         l_reg(&l, 7, e->backdrop);
         e->vram_r7 = e->backdrop;
     }
+#ifdef NESCV_SPRITES
+    spr_regs(e, &l);
+#endif
     if (npsg > 0) l_psg(&l, psg, npsg);
     if (e->extra_n) {                        // the caller's, before the flip: they go with it
         memcpy(l.b + l.n, e->extra, e->extra_n);
@@ -899,7 +1074,7 @@ NESCV_HOT size_t nescv_tv_frame(nescv_t *e, const uint8_t *psg, int npsg, uint8_
     if (e->has_target) {
         work(e, &l);
         // done in the vertical blank part: show it now
-        if (target_done(e) && l.vblank && l.t + 2 * C_REG + C_END_VB <= VB_LIMIT) flip(e, &l);
+        if (target_done(e) && l.vblank && l.t + FLIP_REGS * C_REG + C_END_VB <= VB_LIMIT) flip(e, &l);
     }
 #ifndef NESCV_020
     refresh(e, &l);
@@ -912,6 +1087,192 @@ NESCV_HOT size_t nescv_tv_frame(nescv_t *e, const uint8_t *psg, int npsg, uint8_
     if (l.t > e->stats.t_max) e->stats.t_max = l.t;
     return l.n;
 }
+
+#ifdef NESCV_PCM
+// ---- lists with samples, back to back (nescv.h) -------------------------------------
+// The registers go in the blank part (built as a plain list's are, then
+// handed to lib/arcade as pairs). Between the samples, a run in each gap:
+// the caller's video RAM writes, the cells going in (a cell's 16 bytes may
+// take several gaps, and lists: pcm_off), the names into the table not on
+// screen, then the screen as it is, again.
+typedef struct {
+    nescv_t *e;
+    uint8_t x[NESCV_EXTRA_MAX];         // the caller's runs (nescv_vram's commands)
+    uint16_t xn, xi, xoff;
+    int name_i;
+} pcm_fill_t;
+
+#ifdef NESCV_SPRITES
+// (one time in four) of the sprites on screen: their patterns, then the attributes
+SPR_SMALL static void spr_resend(nescv_t *e, arc_list_t *l, int n) {
+    nescv_sprites_t *const p = &e->spr;
+    const nescv_sat_t *const t = &p->shown;
+    const int all = t->n * 32 + t->n * 4 + 1, at = p->resend_pos < all ? p->resend_pos : 0;
+    int k;
+    if (at < t->n * 32) {
+        const int slot = t->b[(at >> 5) * 4 + 2] >> 2, o = at & 31;
+        k = 32 - o < n ? 32 - o : n;
+        arc_list_run_bytes(l, (uint16_t)(SPRITES + slot * 32 + o), p->pat[slot] + o, k);
+    } else {
+        const int o = at - t->n * 32;
+        k = all - at < n ? all - at : n;
+        arc_list_run_bytes(l, (uint16_t)(SATS[p->front] + o), t->b + o, k);
+    }
+    p->resend_pos = (uint16_t)(at + k);
+    e->stats.refreshed += (uint32_t)k;
+}
+#endif
+
+// n bytes of the screen as the console has it, from where the last ones ended:
+// the names on screen, then every slot's patterns, then their colours
+static void pcm_resend(nescv_t *e, arc_list_t *l, int n) {
+#ifdef NESCV_SPRITES
+    if ((e->spr.resend_at++ & 3) == 0 && e->spr.shown.n) {
+        spr_resend(e, l, n);
+        return;
+    }
+#endif
+    uint32_t j = e->pcm_resend;
+    int k;
+    if (j < NESCV_CELLS) {
+        k = NESCV_CELLS - (int)j < n ? NESCV_CELLS - (int)j : n;
+        arc_list_run_bytes(l, (uint16_t)(NAMES[e->front] + j), e->vram_names[e->front] + j, k);
+    } else {
+        const uint32_t a = j - NESCV_CELLS, col = a >= 0x1800, v = col ? a - 0x1800 : a;
+        k = 0x1800 - (int)v < n ? 0x1800 - (int)v : n;
+        uint8_t *d = arc_list_run(l, (uint16_t)((col ? COLOURS : PATTERNS) + v), k);
+        for (int i = 0; i < k; i++) {
+            const uint32_t x = v + (uint32_t)i;
+            d[i] = e->pat[x >> 11][(x >> 3) & 255][(col ? 8 : 0) + (x & 7)];
+        }
+    }
+    j += (uint32_t)k;
+    e->pcm_resend = (uint16_t)(j >= NESCV_CELLS + 0x3000 ? 0 : j);
+    e->stats.refreshed += (uint32_t)k;
+}
+
+static void pcm_fill(void *ctx, arc_list_t *l, uint32_t until) {
+    pcm_fill_t *f = ctx;
+    nescv_t *e = f->e;
+    while (l->t + ARC_RUN_T + ARC_BYTE_T <= until) {
+        int n = (int)((until - l->t - ARC_RUN_T) / ARC_BYTE_T);
+        if (n > 255) n = 255;
+        if (f->xi < f->xn) {                    // the caller's
+            const uint8_t *r = f->x + f->xi;
+            const int len = r[3];
+            int k = len - f->xoff;
+            if (k > n) k = n;
+            arc_list_run_bytes(l, (uint16_t)((r[1] | (r[2] & 0x3F) << 8) + f->xoff), r + 4 + f->xoff, k);
+            f->xoff = (uint16_t)(f->xoff + k);
+            if (f->xoff == len) f->xi = (uint16_t)(f->xi + 4 + len), f->xoff = 0;
+            continue;
+        }
+#ifdef NESCV_SPRITES
+        uint16_t addr;
+        const uint8_t *d;
+        int len;
+        if (e->has_target && spr_next(e, &addr, &d, &len)) {    // the picture's sprites
+            const int o = e->spr.pcm_off, k = len - o < n ? len - o : n;
+            arc_list_run_bytes(l, (uint16_t)(addr + o), d + o, k);
+            e->spr.pcm_off = (uint8_t)(o + k);
+            if (o + k == len) {
+                spr_sent(e, addr);
+                e->spr.pcm_off = 0;
+            }
+            continue;
+        }
+#endif
+        if (e->has_target && e->up_head != e->up_tail) {    // a cell into its slot
+            const nescv_upload_t *u = &e->uploads[e->up_head];
+            const uint8_t *cell = e->latest[u->cell];
+            const int o = e->pcm_off;
+            const uint16_t at = (uint16_t)((o < 8 ? PATTERNS : COLOURS) + u->third * 0x800 + u->slot * 8 + (o & 7));
+            int k = 8 - (o & 7);
+            if (k > n) k = n;
+            arc_list_run_bytes(l, at, cell + o, k);
+            e->pcm_off = (uint8_t)(o + k);
+            if (e->pcm_off == 16) {
+                memcpy(e->pat[u->third][u->slot], cell, 16);
+                e->up_head++;
+                e->stats.uploads++;
+                e->pcm_off = 0;
+            }
+            continue;
+        }
+#ifdef NESCV_SPRITES
+        if (e->has_target && !e->spr.still) {   // the names, into the table not on screen
+#else
+        if (e->has_target) {                    // the names, into the table not on screen
+#endif
+            uint8_t *back = e->vram_names[!e->front];
+            const uint8_t *want = e->target_names;
+            while (f->name_i < NESCV_CELLS && back[f->name_i] == want[f->name_i]) f->name_i++;
+            if (f->name_i < NESCV_CELLS) {
+                const int i = f->name_i, k = NESCV_CELLS - i < n ? NESCV_CELLS - i : n;
+                arc_list_run_bytes(l, (uint16_t)(NAMES[!e->front] + i), want + i, k);
+                memcpy(back + i, want + i, (size_t)k);
+                e->stats.name_bytes += (uint32_t)k;
+                f->name_i += k;
+                continue;
+            }
+        }
+        pcm_resend(e, l, n);
+    }
+}
+
+size_t nescv_pcm_list(nescv_t *e, const arc_pcm_t *p, uint8_t *out) {
+    e->now++;
+    if (e->pcm_now != e->now - 1) {          // (a plain list since: it sent the cell whole)
+        e->pcm_off = 0;
+#ifdef NESCV_SPRITES
+        e->spr.pcm_off = 0;
+#endif
+    }
+    e->pcm_now = e->now;
+    uint8_t blank[7 * 3 + NESCV_EXTRA_MAX];
+    list_t b = {.b = blank, .n = 0, .t = 0, .vblank = true};
+    if (e->vram_r7 < 0) {                    // the first list: the border
+        l_reg(&b, 7, e->backdrop);
+        e->vram_r7 = e->backdrop;
+    }
+#ifdef NESCV_SPRITES
+    spr_regs(e, &b);
+#endif
+    pcm_fill_t f = {.e = e};
+    for (uint16_t i = 0; i < e->extra_n;) {  // the caller's: registers now, video RAM between the samples
+        if (e->extra[i] == 3) {
+            memcpy(b.b + b.n, e->extra + i, 3);
+            b.n += 3;
+            i += 3;
+        } else {
+            const uint16_t k = (uint16_t)(4 + e->extra[i + 3]);
+            memcpy(f.x + f.xn, e->extra + i, k);
+            f.xn = (uint16_t)(f.xn + k);
+            i = (uint16_t)(i + k);
+        }
+    }
+    e->extra_n = 0;
+    e->extra_t = 0;
+    if (target_done(e)) flip(e, &b);
+    if (!e->has_target && e->has_latest) {
+        e->has_latest = false;
+        if (e->latest_index > e->shown_index) {
+            start(e);
+            e->pcm_off = 0;
+        }
+    }
+    uint8_t regs[2 * (7 + NESCV_EXTRA_MAX / 3)];
+    int nr = 0;
+    for (size_t i = 0; i + 2 < b.n; i += 3) {
+        regs[2 * nr] = b.b[i + 2] & 7;
+        regs[2 * nr + 1] = b.b[i + 1];
+        nr++;
+    }
+    const size_t n = arc_pcm_list_regs(out, p, regs, nr, pcm_fill, &f);
+    e->stats.tv_frames++;
+    return n;
+}
+#endif
 
 // ---- the sound -------------------------------------------------------------------
 
