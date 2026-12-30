@@ -140,7 +140,7 @@ USUAL: every 8 Atari pixels become 6: the middle 4 stay and each pair at the end
 
 FIT: every 5 pixels become 4, so the 320 columns fill the whole width. It's made for 320-pixel graphics, such as Choplifter, Ultima IV, Lode Runner and the pinball games made with Pinball Construction Set. The column that goes is the one that's missed least, so thin lines, dots and small letters stay whole. In stripes and checks one pixel wide, a line and a gap go together, so the rest stays even. A TV may hide a few pixels at each side.
 
-CLOSE-UP: 256 of the 320 columns, one for one. Every pixel is the Atari's, and you move the view to see the rest. One-pixel stripes and checks can only be exact here, because 256 columns can't show 320.
+CLOSE-UP: 256 of the 320 columns, one for one. Every pixel is shown as it is, and you move the view to see the rest. One-pixel stripes and checks can only be exact here, because 256 columns can't show 320.
 
 AUTO, which each game starts with, shows the fit when at least half the screen is 320-pixel graphics (ANTIC mode F), and the usual picture for the rest. It changes after a second of the new kind of screen.
 
