@@ -9,9 +9,16 @@
 // SN76489 has three square waves and a noise voice.
 //
 // - Pure tones (AUDC $A0 and $E0) are square waves at clock / 2N.
-// - Distortion $C0 (the 4-bit counter, the Atari's "buzzy" bass) repeats
-//   every 15 ticks, and $20 / $60 (the 5-bit counter) every 31: they become
-//   square waves at clock / 15N and clock / 31N.
+// - Distortion $C0 (the 4-bit counter, the Atari's "buzzy" bass): the
+//   counter runs at 1.79 MHz whatever the channel does, so a tick takes the
+//   bit so many clocks on. The pattern repeats every 15 ticks, but every 5
+//   when the clocks between two ticks divide by 3, every 3 when they divide
+//   by 5, and it's silent when they divide by both. Games' bass lines use
+//   all three, so it has to be the right one (M.U.L.E.'s was 3 or 5 times
+//   too low before 0.2.8, then folded up by octaves to a wrong note).
+// - $20 / $60 (the 5-bit counter) repeat every 62 ticks. Most of what's
+//   heard is the 5th part of that, so it's the square wave's pitch. When the
+//   clocks divide by 31 it's a pure tone.
 // - The rest ($00, $40, $80: the 17- or 9-bit counter) are noise: the
 //   loudest one goes to the noise voice, its rate from the counter's.
 // - The three loudest tones get the three square waves. A channel keeps its
@@ -53,18 +60,18 @@ void a8snd_init(void) {
     noise_ctl = -1;
 }
 
-// channel c's counter: ticks a second
-static float tick_hz(const uint8_t *f, uint8_t ctl, int c) {
-    const float base = ctl & 0x01 ? CPU_HZ / 114 : CPU_HZ / 28;
+// channel c's counter: the Atari's clocks from one tick to the next
+static unsigned tick_clocks(const uint8_t *f, uint8_t ctl, int c) {
+    const unsigned base = ctl & 0x01 ? 114 : 28;
     const bool fast = (c == 0 && (ctl & 0x40)) || (c == 2 && (ctl & 0x20));
     const bool high16 = (c == 1 && (ctl & 0x10)) || (c == 3 && (ctl & 0x08));
     if (high16) {               // the pair's 16-bit counter, clocked as its low channel
         const int lo = c - 1;
         const unsigned n = (unsigned)f[c] << 8 | f[lo];
         const bool lofast = (lo == 0 && (ctl & 0x40)) || (lo == 2 && (ctl & 0x20));
-        return lofast ? CPU_HZ / (float)(n + 7) : base / (float)(n + 1);
+        return lofast ? n + 7 : base * (n + 1);
     }
-    return fast ? CPU_HZ / (float)(f[c] + 4) : base / (float)(f[c] + 1);
+    return fast ? f[c] + 4u : base * (f[c] + 1u);
 }
 
 static void read_channels(const uint8_t *audf, const uint8_t *audc, uint8_t audctl, chan_t ch[4]) {
@@ -75,19 +82,23 @@ static void read_channels(const uint8_t *audf, const uint8_t *audc, uint8_t audc
         // the low half of a 16-bit pair is only the counter
         const bool low16 = (c == 0 && (audctl & 0x10)) || (c == 2 && (audctl & 0x08));
         if (low16 || !k->vol || (audc[c] & 0x10)) continue;
-        const float t = tick_hz(audf, audctl, c);
+        const unsigned clocks = tick_clocks(audf, audctl, c);
+        const float t = CPU_HZ / (float)clocks;
         switch (audc[c] >> 5) {
         case 5: case 7:                 // pure tone
             k->kind = K_TONE;
             k->hz = t / 2;
             break;
-        case 6:                         // the 4-bit counter: 15 ticks
+        case 6: {                       // the 4-bit counter: 15 ticks, or 5 or 3 of them
+            const float ticks = (clocks % 3 ? 3 : 1) * (clocks % 5 ? 5 : 1);
+            if (ticks == 1) break;      // always the same bit: no sound
             k->kind = K_TONE;
-            k->hz = t / 15;
+            k->hz = t / ticks;
             break;
-        case 1: case 3:                 // the 5-bit counter: 31 ticks
+        }
+        case 1: case 3:                 // the 5-bit counter: 62 ticks, the loudest part 5 times that
             k->kind = K_TONE;
-            k->hz = t / 31;
+            k->hz = clocks % 31 ? t * 5 / 62 : t / 2;
             break;
         case 4:                         // the 9-bit counter (AUDCTL bit 7) is a low buzz, the 17-bit noise
             if (audctl & 0x80) {
@@ -109,7 +120,7 @@ static void read_channels(const uint8_t *audf, const uint8_t *audc, uint8_t audc
 
 static uint16_t period(float hz) {
     while (hz < 110.0f) hz *= 2;                    // below the PSG's lowest: up an octave
-    float n = PSG_HZ / 32 / hz + 0.5f;
+    float n = PSG_HZ / 32 / hz + 0.5005f;           // (a half goes up, however the floats round)
     if (n < 1) n = 1;
     if (n > 1023) n = 1023;
     return (uint16_t)n;

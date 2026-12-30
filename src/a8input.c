@@ -17,11 +17,15 @@
 // and * PAUSE; tapped, they're # and * (hash_star()).
 //
 // The view (a8video.c), on either machine: both fire buttons of a controller
-// held, then 5 squeezes the picture (and back), 6 and 9 move it up and down,
-// 8 makes it automatic again. The Atari gets neither the key nor the fire
-// buttons from then until they're all let go (view_frame()). On a USB
-// keyboard they're F8, F9, F10 and F11, and a pad's right stick pressed in
-// squeezes.
+// held, then 4 goes to the next picture (auto, usual, fit, close-up), 5 squeezes
+// it (and back), 6 and 9 move it up and down, 0 and # move a close-up left
+// and right, 8 makes it automatic again, and 7 is the sound: samples or
+// tones. The Atari gets neither the key nor the fire buttons from then until
+// they're all let go (view_frame()). On a USB keyboard: F1 the picture, F8
+// squeezes, F9 and F10 up and down (with Shift, left and right), F11
+// automatic, F12 the sound. A pad's right stick pressed in squeezes, its
+// left stick pressed in is the next picture, and held in, the sound. On a
+// computer its right stick moves a close-up.
 //
 // A USB pad: the d-pad or left stick and the bottom or right face button
 // are the joystick; + START, - SELECT, top button OPTION, left button
@@ -66,6 +70,8 @@ static uint8_t mods;            // CVKEY_* held
 static bool typed;
 // the console keys and others held on the keyboard
 static bool kb_start, kb_select, kb_option, kb_help, kb_break, kb_reset;
+
+static bool sound_asked;         // a8in_take_sound()
 
 bool a8in_typed(void) { return typed; }
 
@@ -186,10 +192,17 @@ void a8in_key(const cvkey_t *k) {
     case 0x3F: kb_help = down; return;                           // F6
     case 0x40: case 0x48: kb_break = down; return;               // F7, Pause
     case 0x41: case 0x42: case 0x43: case 0x44: {                // F8 to F11
-        static const uint8_t V[4] = {A8V_SQUEEZE, A8V_UP, A8V_DOWN, A8V_AUTO};
-        if (down) a8v_view(V[k->usage - 0x41]);
+        static const uint8_t V[2][4] = {{A8V_SQUEEZE, A8V_UP, A8V_DOWN, A8V_AUTO},
+                                        {A8V_SQUEEZE, A8V_LEFT, A8V_RIGHT, A8V_AUTO}};
+        if (down) a8v_view(V[(k->mods & CVKEY_SHIFT) != 0][k->usage - 0x41]);
         return;
     }
+    case 0x3A:                                                   // F1
+        if (down) a8v_view(A8V_PICTURE);
+        return;
+    case 0x45:                                                   // F12
+        if (down) sound_asked = true;
+        return;
     default: break;
     }
     if (!down) {
@@ -229,17 +242,25 @@ static uint8_t stick_of(uint8_t joy) {     // the console's N E S W, low = press
                      (joy & 8 ? 0 : A8_LEFT));
 }
 
-// Both fire buttons and 5, 6, 8 or 9: the view's keys. True while controller
+// Both fire buttons and a key from 4 on: the view's keys and the sound's. True while controller
 // n's keypad and fire buttons aren't the Atari's: from the key's press until
 // all of them are let go, so the view can be moved a few times in a row, and
 // letting one fire button go before the other isn't a shot.
+bool a8in_take_sound(void) {
+    const bool s = sound_asked;
+    sound_asked = false;
+    return s;
+}
 static bool view_frame(int n, uint8_t fire, int k) {
     static int last[2] = {-1, -1};
     static bool held[2];
     const bool pressed = k != last[n];
     last[n] = k;
-    if ((fire & 3) == 0 && pressed && (k == 5 || k == 6 || k == 8 || k == 9)) {
-        a8v_view(k == 5 ? A8V_SQUEEZE : k == 6 ? A8V_UP : k == 9 ? A8V_DOWN : A8V_AUTO);
+    // (4 to 9, then 0 and #; not * nor 1 to 3)
+    static const uint8_t V[6] = {A8V_PICTURE, A8V_SQUEEZE, A8V_UP, 0, A8V_AUTO, A8V_DOWN};
+    if ((fire & 3) == 0 && pressed && ((k >= 4 && k <= 9) || k == 0 || k == CVIN_HASH)) {
+        if (k == 7) sound_asked = true;
+        else a8v_view(k == 0 ? A8V_LEFT : k == CVIN_HASH ? A8V_RIGHT : V[k - 4]);
         held[n] = true;
     } else if ((fire & 3) == 3 && k < 0) {
         held[n] = false;
@@ -416,6 +437,24 @@ void a8in_frame(const uint8_t joy[2], const uint8_t fire[2], const uint8_t key[2
         const uint32_t b = p->buttons;
         if (!(b & GP_RSTICK)) clicked &= ~(1u << n);
         else if (!(clicked & 1u << n)) clicked |= 1u << n, a8v_view(A8V_SQUEEZE);
+        // the left stick pressed in: the picture as it's let go, the sound once it's been held
+        static uint8_t in_for[CVUSB_PAD_MAX];
+        if (b & GP_LSTICK) {
+            if (in_for[n] < 255 && ++in_for[n] == HOLD_FRAMES) sound_asked = true;
+        } else {
+            if (in_for[n] && in_for[n] < HOLD_FRAMES) a8v_view(A8V_PICTURE);
+            in_for[n] = 0;
+        }
+        // a close-up moves with the right stick, a step each 8 frames it's pushed
+        static uint8_t push[CVUSB_PAD_MAX];
+        if (!is5200 && a8v_picture() == A8V_CLOSE && (p->rx > 1024 || p->rx < -1024 || p->ry > 1024 || p->ry < -1024)) {
+            if ((push[n]++ & 7) == 0) {
+                if (p->rx > 1024 || p->rx < -1024) a8v_view(p->rx > 0 ? A8V_RIGHT : A8V_LEFT);
+                if (p->ry > 1024 || p->ry < -1024) a8v_view(p->ry > 0 ? A8V_UP : A8V_DOWN);
+            }
+        } else {
+            push[n] = 0;
+        }
         uint32_t d = cvusb_pad_dirs(p);
         // a 5200: the d-pad's directions, or the left stick in proportion
         if (is5200 && !(b & (GP_UP | GP_DOWN | GP_LEFT | GP_RIGHT)) && stick_pots(p->lx, p->ly, &in.pot[2 * n]))

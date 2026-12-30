@@ -14,3 +14,5 @@ void a8in_frame(const uint8_t joy[2], const uint8_t fire[2], const uint8_t key[2
 void a8in_key(const cvkey_t *k);
 // The keyboard has been used (for the note)
 bool a8in_typed(void);
+// Samples or tones: the player has asked for the other (once each time)
+bool a8in_take_sound(void);

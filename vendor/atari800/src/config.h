@@ -42,7 +42,10 @@
 #define A8_MAPPED_CARTS 1           /* cartridge images stay where the plugin loaded them (cartridge.c patch) */
 #define A8_LINE_HOOK 1              /* each line to the platform as it's drawn, no frame buffer (antic.c patch) */
 #define A8_FUJINET 1                /* the FujiNet's devices $70-$78 answer through src/a8fuji.c (sio.c, pokey.c) */
+#define A8_SOUND_HOOK 1             /* writes to POKEY's sound registers and the speaker go to src/a8pcm.c (pokey.c, gtia.c) */
 #define A8_HELP 0                   /* no -help text: the -help branches (atari.c and 7 modules) are dead code */
+#define A8_NO_ARTIF 1               /* no artifacting (it's never turned on): its drawing functions are dead code (antic.c) */
+#define A8_NO_CART_NAMES 1          /* the cartridge types' names are left out (cartridge_info.c) */
 #define A8_ROM_POOL 1               /* the built-in ROMs start in MEMORY_mem, src/a8roms.c (sysrom.c, memory.c) */
 #define A8_SPARE_RAM 1              /* ROM images, RAM hidden under ROM, POKEY's poly17, artifacting tables in the PSRAM (memory.c, pokey.c, antic.c) */
 
@@ -76,6 +79,13 @@ FILE *a8_fopen(const char *path, const char *mode);
 int a8_fclose(FILE *f);
 #define fopen(p, m) a8_fopen((p), (m))
 #define fclose(f) a8_fclose(f)
+
+/* --- sound ---------------------------------------------------------------
+ * A write to one of POKEY's sound registers (AUDF1 to AUDCTL, STIMER and
+ * SKCTL, by its offset) or to CONSOL's speaker bit, as it's made
+ * (src/a8pcm.c, which works out when from ANTIC_CPU_CLOCK). */
+#define A8_SOUND_SPEAKER 0x1f
+void A8_SoundWrite(int reg, int byte);
 
 /* Code that runs every scanline. The plugin runs from RAM, so this is
  * empty; it's kept from Pico2Atari8, where it mattered. */

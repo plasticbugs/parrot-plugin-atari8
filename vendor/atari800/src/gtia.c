@@ -619,6 +619,9 @@ void GTIA_PutByte(UWORD addr, UBYTE byte)
 #ifdef CONSOLE_SOUND
 		POKEYSND_UpdateConsol(1);
 #endif
+#ifdef A8_SOUND_HOOK
+		A8_SoundWrite(A8_SOUND_SPEAKER, byte);
+#endif
 		consol_mask = (~byte) & 0x0f;
 		break;
 

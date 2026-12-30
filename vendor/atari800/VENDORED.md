@@ -30,7 +30,10 @@ autoconf).
 | File | Change |
 |---|---|
 | `config.h` | rewritten for the cart: no `SOUND` (POKEY's registers become the console's sound instead), our own `fopen` (`a8_fopen`, files from memory), `A8_LINE_HOOK` and `A8_SPARE_RAM` below |
-| `antic.c` | with `A8_LINE_HOOK`, each line ANTIC finishes goes to `A8_LineDone()` (the plugin's `src/a8video.c`) instead of moving down a 384 x 240 screen, so the screen is one line long |
+| `antic.c` | with `A8_LINE_HOOK`, each line ANTIC finishes goes to `A8_LineDone()` (the plugin's `src/a8video.c`) instead of moving down a 384 x 240 screen, so the screen is one line long. It says 2, not 1, for a playfield line of ANTIC's mode F with GTIA's modes off (320-pixel graphics) |
+| `antic.c`, `config.h` | with `A8_NO_ARTIF`, the artifacting code is left out (it was never on) |
+| `pokey.c`, `gtia.c`, `config.h` | with `A8_SOUND_HOOK`, each write to POKEY's sound registers, and to the console speaker, goes to `A8_SoundWrite()` (the plugin's `src/a8pcm.c`) |
+| `cartridge_info.c`, `config.h` | with `A8_NO_CART_NAMES`, the cartridge types' names are left out (nothing shows them) |
 | `antic.c` | with `A8_SPARE_RAM`, the artifacting tables (6 KB) are in memory the plugin gives (`ANTIC_A8_spare`, in the PSRAM) |
 | `memory.c`, `memory.h` | with `A8_SPARE_RAM`, the OS, BASIC and XEGS ROM images, the RAM under them, the self-test's and the XE's extra RAM are in memory the plugin gives (`MEMORY_A8_Place()`, in the PSRAM) instead of arrays and `malloc` |
 | `cpu.c` | Pico2Atari8's `section` attributes through `A8_SECTION()`, which leaves them out on a Mac (Mach-O section names need a segment; the Mac builds are the console models and the simulator) |

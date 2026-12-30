@@ -2688,7 +2688,7 @@ A8_RAM void ANTIC_UpdateArtifacting(void)
 	UBYTE q;
 	UBYTE art_white;
 
-	if (ANTIC_artif_mode == 0) {
+	if (A8_NO_ARTIF || ANTIC_artif_mode == 0) {
 		draw_antic_table[0][2] = draw_antic_table[0][3] = draw_antic_2;
 		draw_antic_table[0][0xf] = draw_antic_f;
 		return;
@@ -2870,7 +2870,7 @@ static int scanlines_to_curses_display = 0;
 #endif
 
 /* Parrot Cart (A8_LINE_HOOK): each line goes to the platform as soon as it
-   is drawn (with whether it shows the playfield), and every line is drawn
+   is drawn (with whether it shows the playfield, 2 for 320-pixel graphics), and every line is drawn
    into the same one-line Screen_atari, instead of a 92 KB frame buffer. */
 #ifdef A8_LINE_HOOK
 void A8_LineDone(const UBYTE *line, int playfield);
@@ -3181,7 +3181,7 @@ A8_RAM void ANTIC_Frame(int draw_display)
 		GOEOL;
 #endif /* NEW_CYCLE_EXACT */
 		YPOS_BREAK_FLICKER;
-		A8_NEXT_LINE(TRUE);
+		A8_NEXT_LINE(anticmode == 15 && !(GTIA_PRIOR & 0xc0) ? 2 : TRUE);
 		dctr++;
 		dctr &= 0xf;
 	} while (ANTIC_ypos < (Screen_HEIGHT + 8));

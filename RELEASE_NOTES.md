@@ -1,7 +1,10 @@
-Changes since 0.2.5:
+Changes since 0.2.7:
 
-- See the lines a game draws past the ColecoVision's 192. Hold both fire buttons and press 5 to squeeze the whole picture in, 6 or 9 to move the view up or down, and 8 for the usual view. It works in 8-bit and 5200 games.
-- On a USB keyboard those are F8, F9, F10 and F11. On a USB pad, press the right stick in to squeeze.
-- The cart now reads the Wi-Fi adapter about three times as fast. How much quicker loading a disk from a FujiNet server is also depends on your network and your SD card.
+- The sound is now all of POKEY, played as samples: four channels, every kind of noise and buzz, bass notes, filters, speech and sampled drums. M.U.L.E.'s music sounds as it should.
+- To go back to the tones of earlier versions, hold both fire buttons and press 7. On a USB keyboard that's F12, and on a USB pad you hold the left stick in for half a second. Busy games show more pictures a second with tones.
+- The tones have the right pitch now for POKEY's buzzy notes.
+- Games with 320-pixel graphics, such as Choplifter and Ultima IV, now fill the whole width, with every 5 columns made into 4 so that thin lines stay. Text and 160-pixel games look as before.
+- Hold both fire buttons and press 4 to choose the picture yourself: AUTO, USUAL, FIT or CLOSE-UP. The close-up shows 256 of the 320 columns with every pixel as it is, and 0 and # move it left and right. On a USB keyboard it's F1, and on a USB pad press the left stick in.
+- Both choices are kept on the card for each game.
 
-Source: https://github.com/plasticbugs/parrot-plugin-atari8/tree/v0.2.7
+Source: https://github.com/plasticbugs/parrot-plugin-atari8/tree/v0.2.8

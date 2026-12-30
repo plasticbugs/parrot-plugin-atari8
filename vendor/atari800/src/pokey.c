@@ -212,7 +212,10 @@ static int serin_stream;
 #define SOUND_GAIN 4
 #endif
 
-#ifndef SOUND
+#ifdef A8_SOUND_HOOK
+/* Parrot Cart: each sound register's write goes to the plugin (src/a8pcm.c) */
+#define POKEYSND_Update(addr, val, chip, gain) A8_SoundWrite(addr, val)
+#elif !defined(SOUND)
 #define POKEYSND_Update(addr, val, chip, gain)
 #endif
 

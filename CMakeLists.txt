@@ -18,9 +18,10 @@ set(CMAKE_C_COMPILER_LAUNCHER ${CMAKE_COMMAND} -E env SOURCE_DATE_EPOCH=${BUILD_
 set(CMAKE_CXX_COMPILER_LAUNCHER ${CMAKE_COMMAND} -E env SOURCE_DATE_EPOCH=${BUILD_EPOCH})
 
 add_executable(atari_8_bit src/main.c src/a8plat.c src/a8stubs.c src/a8files.c src/a8video.c src/a8view.c
-               src/a8sound.c src/a8input.c src/a8roms.c src/a8fuji.c src/a8clock.c src/a8fnio_local.c src/a8fnio_net.c
-               ${PARROTCART_DIR}/lib/nescv/nescv.c)
-parrotcart_frames(atari_8_bit CONTROLLER2)   # a whole picture every TV frame, both controllers
+               src/a8sound.c src/a8pcm.c src/a8play.c src/a8set.c src/a8input.c src/a8roms.c src/a8fuji.c src/a8clock.c src/a8fnio_local.c src/a8fnio_net.c
+               ${PARROTCART_DIR}/lib/nescv/nescv.c ${PARROTCART_DIR}/lib/arcade/arclist.c ${PARROTCART_DIR}/lib/arcade/arcdac.c)
+# a list every TV frame and both controllers; with samples the lists run back to back
+parrotcart_frames(atari_8_bit CONTROLLER2 BACK_TO_BACK)
 
 # atari800 (vendor/atari800, VENDORED.md): its own code, its warnings off.
 # The code that runs all the time is built for speed (-O3, and
@@ -31,21 +32,28 @@ file(GLOB a8_core vendor/atari800/src/*.c vendor/atari800/src/roms/*.c)
 list(FILTER a8_core EXCLUDE REGEX "/(pokeysnd|mzpokeysnd|colours|colours_ntsc|colours_pal|colours_external|cfg|rtime)\\.c$")
 target_sources(atari_8_bit PRIVATE ${a8_core} src/a8core.c)
 target_include_directories(atari_8_bit PRIVATE vendor/atari800/src src)
-target_compile_definitions(atari_8_bit PRIVATE HAVE_CONFIG_H NESCV_FAST_KEYS NESCV_MEMO_BITS=10)
+target_compile_definitions(atari_8_bit PRIVATE HAVE_CONFIG_H NESCV_FAST_KEYS NESCV_MEMO_BITS=9 NESCV_PCM NESCV_BESIDE)
+# (nothing prints a float: 2 KB of the pico-sdk's printf left out)
+target_compile_definitions(atari_8_bit PRIVATE PICO_PRINTF_SUPPORT_FLOAT=0 PICO_PRINTF_SUPPORT_EXPONENTIAL=0)
 # the card's writer's scratch (fsro.h) in the PSRAM, where main.c puts it
 target_compile_definitions(atari_8_bit PRIVATE FSRO_WSCRATCH)
-set(a8_hot antic cpu gtia memory pia pokey input)
+set(a8_hot antic cpu)
+set(a8_warm gtia pia pokey)
 foreach(f IN LISTS a8_core)
     get_filename_component(n ${f} NAME_WE)
-    if(n IN_LIST a8_hot)
+    if(n IN_LIST a8_warm)
+        set_source_files_properties(${f} PROPERTIES COMPILE_OPTIONS "-O2;-fno-data-sections;-w")
+    elseif(n IN_LIST a8_hot)
         set_source_files_properties(${f} PROPERTIES COMPILE_OPTIONS "-O3;-fno-data-sections;-w")
     else()
         set_source_files_properties(${f} PROPERTIES COMPILE_OPTIONS "-Os;-w")
     endif()
 endforeach()
-set_source_files_properties(${PARROTCART_DIR}/lib/nescv/nescv.c src/a8video.c src/a8plat.c PROPERTIES
+set_source_files_properties(${PARROTCART_DIR}/lib/nescv/nescv.c src/a8video.c PROPERTIES
     COMPILE_OPTIONS "-O3;-fno-data-sections")
+set_source_files_properties(src/a8plat.c src/a8pcm.c PROPERTIES COMPILE_OPTIONS "-O2;-fno-data-sections")
 set_source_files_properties(src/main.c src/a8core.c src/a8files.c src/a8roms.c src/a8fuji.c src/a8clock.c src/a8fnio_local.c src/a8fnio_net.c src/a8input.c src/a8view.c
+    src/a8sound.c src/a8set.c src/a8play.c
     PROPERTIES COMPILE_OPTIONS "-Os")
 
 # The features (docs/features.md): USB pads and keyboard through a powered
@@ -64,6 +72,6 @@ endif()
 set_property(SOURCE ${PARROTCART_SDK}/sdplayer/fsro.c TARGET_DIRECTORY atari_8_bit APPEND PROPERTY COMPILE_OPTIONS -Os)
 
 # The plugin (docs/plugin-rules.md). HEAP: the core and fmemopen() use malloc.
-cvcart_plugin(atari_8_bit ID parrotcart.atari8 NAME "Atari 8-bit" VERSION 0.2.7 BY "Parrot Cart"
+cvcart_plugin(atari_8_bit ID parrotcart.atari8 NAME "Atari 8-bit" VERSION 0.2.8 BY "Parrot Cart"
               ICON src/icon.txt README README.md FILE ATARI8.CVP HEAP
               HOME /ATARI8 OPENS .xex .com .exe .atr .xfd .car .a52 .fuji FILE_ICON src/file_icon.txt)

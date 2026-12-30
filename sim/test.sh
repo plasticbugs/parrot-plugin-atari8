@@ -127,7 +127,7 @@ a8core() {
             *) printf -- '--vendor\n../%s\n' "${f#"$kit"/}" ;;
         esac
     done
-    printf -- '--include\n../vendor/atari800/src\n--define\nHAVE_CONFIG_H\n--define\nNESCV_FAST_KEYS\n--define\nNESCV_MEMO_BITS=10\n'
+    printf -- '--include\n../vendor/atari800/src\n--define\nHAVE_CONFIG_H\n--define\nNESCV_FAST_KEYS\n--define\nNESCV_MEMO_BITS=9\n--define\nNESCV_PCM\n--define\nNESCV_BESIDE\n'
 }
 a8opts=$(a8core)
 if [ $windows = 1 ]; then echo "(the Atari runs are left out on Windows: Visual C++ can't build atari800's core)"; ONLY=none; fi
@@ -135,6 +135,9 @@ if [ $windows = 1 ]; then echo "(the Atari runs are left out on Windows: Visual 
 # add what your plugin's log must show, as grep -E patterns:
 # its note ('note "Saved"'), PSG bytes ('psg 9F'), MIDI ('midi 90 3C'). A
 # pattern that starts with ! must not show ('!psg.* F0').
+# the tones, whose bytes the runs below look for (src/main.c). The last run
+# has samples, as the cart starts with.
+export A8_TONES=1
 if wanted atari8; then
     # shellcheck disable=SC2086
     run atari8 "$kit/src" $a8opts --ms 3000 --script "500:joy=up+fire 900:joy= 1200:key=5 1500:key= 2000:joy=fire2 2300:joy="
@@ -158,6 +161,10 @@ if wanted atari8-open; then
     expect 'note "TEST.XEX XL 60/s' 'psg 80 10 91' 'psg 82 08 91' 'back to the menu'
     # (the picture only: a folder for a card reads the file sooner than the models' card image)
     same_as atari8-open picture
+    unset A8_TONES
+    # shellcheck disable=SC2086
+    run atari8-samples-folder "$kit/src" $a8opts --card "$out/card" --open "/ATARI8/TEST.XEX" --ms 4000
+    expect 'note "TEST.XEX XL 60/s' 'back to the menu' '!psg 80 10 91'
 fi
 # ---- the examples ----
 # (left out with examples/: tools/new-plugin.py --examples keeps them)

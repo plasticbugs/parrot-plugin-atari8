@@ -28,6 +28,13 @@
 // one that is a lone stroke is kept: the one that differs from its
 // neighbour outside the pair, when the other matches its own.
 //
+// That is the usual picture. The player can have two others (a8view.c), and
+// a screen that is mostly 320 pixels wide gets the first by itself:
+// - the fit (fine()): each 5 pixels become 4, so the 320 are the TMS9918's
+//   256. In each 8 lines, the two that become one are the pair that loses
+//   least, and stripes and checks a pixel wide lose a line and its gap;
+// - the close-up: 256 of the 320, as they are.
+//
 // The 15 colours: a fixed table, by hue (the colour number's top four
 // bits) and brightness (the next three; the lowest bit doesn't show),
 // gives each Atari colour a TMS9918 colour of the same family, so yellow
@@ -49,12 +56,15 @@
 
 static nescv_t enc;
 static uint8_t lut[256];
-static uint8_t band[8][256];
+#define PITCH 324               // (fine() has the Atari's 320 and one each side in them first)
+static uint8_t band[8][PITCH];
 static int show_top = A8V_TOP, show_n = 192;   // this frame's lines shown (a8view.c)
+static int shown_as, shown_left;        // and how, across
 static int row, next_y;         // the next line of the picture, and the Atari's line it is
 static int y;                   // the line ANTIC is on
 static bool drawing;            // this frame is the next picture
 static int first_pf, last_pf;   // this frame's first and last playfield lines
+static int hires;               // and how many are 320-pixel graphics
 enum { BLK = 1, MGRN, LGRN, DBLU, LBLU, DRED, CYAN, MRED, LRED, DYEL, LYEL, DGRN, MAG, GREY, WHITE };
 static const uint8_t TMS_OF[16][8] = {
     // brightness 0     2     4     6     8     A     C     E
@@ -76,6 +86,7 @@ static const uint8_t TMS_OF[16][8] = {
     {BLK,  DRED, DRED, DRED, DYEL, DYEL, LYEL, LYEL},    // F gold
 };
 
+static void fine_init(void);
 static void palette_init(void) {
     for (int c = 0; c < 256; c++) lut[c] = TMS_OF[c >> 4][c >> 1 & 7];
 }
@@ -85,6 +96,7 @@ void *a8v_scratch(size_t n) { return n <= sizeof enc ? (void *)&enc : NULL; }
 void a8v_init(void) {
     nescv_init(&enc);
     palette_init();
+    fine_init();
 }
 
 uint8_t a8v_colour(int atari_colour) { return lut[atari_colour & 0xFF]; }
@@ -126,13 +138,159 @@ static inline void line(const uint8_t *src, uint8_t *o) {
     }
 }
 
+// The fine picture: each 5 pixels become 4, so the 320 are the TMS9918's
+// whole 256, and one column in five goes instead of one in four. It's the
+// same for all 8 lines of a band, so what's upright stays upright.
+//
+// Stripes and checks a pixel wide: of each 10 pixels two next to each other
+// go, a line and a gap, so what's left is as regular as it was.
+//
+// Everything else: of each 5, two that are next to each other become one, the
+// two that lose least (loss()): nothing in a run of 3 or more the same,
+// little in a run of 2 (a stroke, or the gap between two letters, gets
+// thinner) or at an edge, and the most where a line or a gap one pixel wide
+// would go. When the pair of the band above is nearly as good, that one stays, for
+// lines that run on down. Where the two differ, the one kept is the lone
+// stroke, as in the usual picture.
+//
+// In place: the 256 end up at the start of each 320.
+#ifndef FINE_KEEP
+#define FINE_KEEP 1             // the pair of the band above stays unless another loses this much less
+#endif
+#define FINE_ALT  36            // so many of a block's 64 threes are line, gap, line: stripes
+static uint8_t merged[64];      // the pair in the band above, 0 to 3
+
+// For speed it all goes by a row's 6 edges, e: bit i is set when pixels i - 1
+// and i of a 5 differ (0 is with the 5 before, 5 with the one after).
+// LOSS[e] has what each of the 4 pairs loses, 6 bits each, and in the top
+// bits how many of the row's threes are line, gap, line. So a 5's 8 rows are
+// 8 of them added up.
+static uint32_t LOSS[64];
+#define FIELD(v, k) ((v) >> (6 * (k)) & 63)
+#define THREES(v) ((v) >> 24)
+
+static void fine_init(void) {
+    for (unsigned e = 0; e < 64; e++) {
+        uint32_t v = 0;
+        for (unsigned k = 0; k < 4; k++) {              // making pixels k and k + 1 one
+            const bool l = !(e >> k & 1), pair = !(e >> (k + 1) & 1), r = !(e >> (k + 2) & 1);
+            v |= (uint32_t)(pair ? (l || r ? 0 : 1) : l && r ? 2 : 6) << (6 * k);
+            v += (uint32_t)(!pair && !r) << 24;
+        }
+        LOSS[e] = v;
+    }
+}
+static inline uint32_t load4(const uint8_t *p) {
+    uint32_t v;
+    memcpy(&v, p, 4);
+    return v;
+}
+static inline unsigned four(uint32_t x) {               // which of x's bytes aren't 0
+    x = (((x & 0x7F7F7F7Fu) + 0x7F7F7F7Fu) | x) & 0x80808080u;
+    return (x >> 7) * 0x10204080u >> 28 & 15;
+}
+
+#if defined(__GNUC__) && !defined(__clang__)
+#define FINE_O2 __attribute__((noinline, optimize("O2")))       // (3 KB at -O3, and no faster)
+#else
+#define FINE_O2
+#endif
+static FINE_O2 void fine5(int g, uint32_t v, const uint8_t e[8]) {
+    unsigned best = merged[g], least = FIELD(v, best);
+    least = least > FINE_KEEP ? least - FINE_KEEP : 0;
+    for (unsigned k = 0; k < 4 && least; k++)
+        if (FIELD(v, k) < least) least = FIELD(v, k), best = k;
+    merged[g] = (uint8_t)best;
+    const uint8_t *p = &band[0][1 + 5 * g];
+    uint8_t *o = &band[0][4 * g];
+    const uint32_t kept = (1u << (8 * best)) - 1;       // the pixels before the pair, then it, then those after
+    const uint32_t later = best < 3 ? ~(kept << 8 | 0xFFu) : 0;
+    for (int r = 0; r < 8; r++, p += PITCH, o += PITCH) {
+        uint8_t one = p[best];
+        if (e[r] >> (best + 1) & 1) one = keep_left(p[(int)best - 1], p[best], p[best + 1], p[best + 2]);
+        const uint32_t n = (load4(p) & kept) | (uint32_t)one << (8 * best) | (load4(p + 1) & later);
+        memcpy(o, &n, 4);
+    }
+}
+static FINE_O2 void fine(void) {
+    for (int b = 0; b < 32; b++) {
+        const uint8_t *const s = &band[0][1 + 10 * b];
+        uint32_t v[2] = {0, 0};
+        uint8_t e[2][8];
+        for (int h = 0; h < 2; h++) {
+            const uint8_t *p = s + 5 * h;
+            for (int r = 0; r < 8; r++, p += PITCH) {
+                e[h][r] = (uint8_t)(four(load4(p - 1) ^ load4(p)) | (p[3] != p[4]) << 4 | (p[4] != p[5]) << 5);
+                v[h] += LOSS[e[h][r]];
+            }
+        }
+        if (THREES(v[0]) + THREES(v[1]) < FINE_ALT) {
+            fine5(2 * b, v[0], e[0]), fine5(2 * b + 1, v[1], e[1]);
+            continue;
+        }
+        // The two that go: where the most lines go on as if nothing had.
+        unsigned best = 4, least = ~0u;
+        for (unsigned k = 0; k < 8 && least; k++) {
+            unsigned l = 0;
+            for (int r = 0; r < 8; r++) l += s[r * PITCH + k] != s[r * PITCH + k + 2];
+            if (l < least) least = l, best = k;
+        }
+        for (int r = 0; r < 8; r++) {
+            const uint8_t *p = s + r * PITCH;
+            uint8_t *const o = &band[r][8 * b];
+            for (unsigned i = 0; i < 8; i++) o[i] = p[i < best ? i : i + 2];
+        }
+    }
+}
+
+// ---- a word on the picture ------------------------------------------------------------
+// White on black, in the middle near the top, for a second: 8 rows of text
+// in 16 of the picture, whichever way it's shown.
+#define SAY_FRAMES 70
+#define SAY_ROW 16
+static char said[13];
+static uint8_t say_n, say_frames;
+static const char LETTERS[] = "-ACEFILMNOPSTU";
+static const uint8_t GLYPH[][7] = {             // 5 x 7, bit 7 at the left
+    {0x00, 0x00, 0x00, 0xF8, 0x00, 0x00, 0x00}, {0x70, 0x88, 0x88, 0xF8, 0x88, 0x88, 0x88},
+    {0x70, 0x88, 0x80, 0x80, 0x80, 0x88, 0x70}, {0xF8, 0x80, 0x80, 0xF0, 0x80, 0x80, 0xF8},
+    {0xF8, 0x80, 0x80, 0xF0, 0x80, 0x80, 0x80}, {0x70, 0x20, 0x20, 0x20, 0x20, 0x20, 0x70},
+    {0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0xF8}, {0x88, 0xD8, 0xA8, 0xA8, 0x88, 0x88, 0x88},
+    {0x88, 0xC8, 0xA8, 0x98, 0x88, 0x88, 0x88}, {0x70, 0x88, 0x88, 0x88, 0x88, 0x88, 0x70},
+    {0xF0, 0x88, 0x88, 0xF0, 0x80, 0x80, 0x80}, {0x78, 0x80, 0x80, 0x70, 0x08, 0x08, 0xF0},
+    {0xF8, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20}, {0x88, 0x88, 0x88, 0x88, 0x88, 0x88, 0x70},
+};
+
+void a8v_say(const char *s) {
+    for (say_n = 0; s[say_n] && say_n < sizeof said - 1; say_n++) said[say_n] = s[say_n];
+    say_frames = SAY_FRAMES;
+}
+
+static void say_row(int r, uint8_t *o) {        // r: 0 to 15
+    if (say_n >= sizeof said) return;
+    const int x = 128 - 4 * say_n;
+    memset(o + x - 8, 0x00, (size_t)(8 * say_n + 16));
+    if (r < 4 || r > 10) return;
+    for (int i = 0; i < say_n; i++) {
+        const char *l = strchr(LETTERS, said[i]);
+        if (!l) continue;
+        for (int b = 0; b < 5; b++)
+            if (GLYPH[l - LETTERS][r - 4] << b & 0x80) o[x + 8 * i + 1 + b] = 0x0E;
+    }
+}
+
 void a8v_frame_start(bool picture) {
+    if (say_frames) say_frames--;
     y = 0;
     drawing = picture;
     a8v_lines(&show_top, &show_n);
+    shown_as = a8v_picture();
+    shown_left = a8v_left();
     row = 0;
     next_y = show_top;
     first_pf = last_pf = -1;
+    hires = 0;
+    memset(merged, 1, sizeof merged);   // (a still picture comes out the same each time)
 }
 
 // antic.c (A8_LINE_HOOK): ANTIC has drawn line y into Screen_atari
@@ -140,19 +298,29 @@ void A8_LineDone(const uint8_t *src, int playfield) {
     if (playfield) {
         if (first_pf < 0) first_pf = y;
         last_pf = y;
+        hires += playfield == 2;
     }
     if (y++ != next_y || !drawing) return;
     const int r = row++;
     next_y = row < 192 ? show_top + (2 * row + 1) * show_n / 384 : -1;
-    line(src, band[r & 7]);
-    if ((r & 7) == 7) nescv_band(&enc, r >> 3, &band[0][0], 256, lut);
+    uint8_t *const o = band[r & 7];
+    switch (shown_as) {
+    case A8V_FIT: memcpy(o, src + 31, 322); break;
+    case A8V_CLOSE: memcpy(o, src + 32 + shown_left, 256); break;
+    default: line(src, o); break;
+    }
+    if ((r & 7) != 7) return;
+    if (shown_as == A8V_FIT) fine();
+    if (say_frames && r >= SAY_ROW && r < SAY_ROW + 16)
+        for (int i = 0; i < 8; i++) say_row((r & 8) + i, band[i]);
+    nescv_band(&enc, r >> 3, &band[0][0], PITCH, lut);
 }
 
 bool a8v_frame_end(uint64_t index, int border) {
     const bool whole = drawing && row == 192;
     if (whole) nescv_band_done(&enc, index, lut[border & 0xFF]);
     drawing = false;
-    if (y == A8_SCREEN_H) a8v_follow(first_pf, last_pf);
+    if (y == A8_SCREEN_H) a8v_follow(first_pf, last_pf, hires);
     return whole;
 }
 
@@ -168,5 +336,8 @@ size_t a8v_list(const uint8_t *psg, int npsg, uint8_t *out) {
     if (nescv_reg(&enc, 7, (uint8_t)(enc.vram_r7 >= 0 ? enc.vram_r7 : enc.backdrop))) enc.extra_t += CTRL2_T;
     return nescv_tv_frame(&enc, psg, npsg, out);
 }
+
+// a list with samples, which runs on from the one before it
+size_t a8v_pcm_list(const arc_pcm_t *p, uint8_t *out) { return nescv_pcm_list(&enc, p, out); }
 
 const nescv_stats_t *a8v_stats(void) { return &enc.stats; }

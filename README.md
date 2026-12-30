@@ -36,7 +36,18 @@ Some games draw more lines than the ColecoVision shows. To see the rest, hold bo
 - 6: move the view up, 9: move it down
 - 8: the usual view
 
-On a USB keyboard these are F8, F9, F10 and F11. On a USB pad, press the right stick in to squeeze. They work on the 5200 too.
+Two choices are kept on the card for each game, in `/ATARI8/SETTINGS.SAV`. Hold both fire buttons and press:
+
+- 4: the next way to show the Atari's 320 columns: AUTO, USUAL, FIT, CLOSE-UP (see "The picture and the sound")
+- 7: the sound, SAMPLES or TONES
+
+The name of the choice shows on the screen for a second. In the close-up, both fire buttons and 0 move the view left, and # moves it right.
+
+On a USB keyboard, F8 squeezes, F9 and F10 move the view up and down, F11 is the usual view, F1 the next picture and F12 the sound. Shift+F9 and Shift+F10 move a close-up left and right.
+
+On a USB pad, press the right stick in to squeeze. Press the left stick in for the next picture, or hold it in for half a second for the sound. The right stick moves a close-up in 8-bit games.
+
+All of these work on the 5200 too, except the right stick.
 
 To go back to the cart's menu, press RESET on the console, or hold both fire buttons and \* for 2 seconds (minus and plus on a USB pad).
 
@@ -123,19 +134,34 @@ Bubble Bobble's cartridge, for one, needs `ATARIXL.ROM`.
 
 ## The picture and the sound
 
-The Atari's screen is 320 pixels wide and the ColecoVision's 256, so every 8 Atari pixels become 6: the middle 4 stay and each pair at the ends becomes one. Atari letters are drawn in the middle of their 8 columns, so 40-column text keeps every stroke. A light line two pixels wide that falls across two groups is kept too, so inverse text keeps the gaps between its letters. The 192 lines are shown one for one. When a game's screen sits higher or lower than usual, the picture moves to follow it after half a second.
+The Atari's screen is 320 pixels wide and the ColecoVision's 256. There are three ways to show it.
+
+USUAL: every 8 Atari pixels become 6: the middle 4 stay and each pair at the ends becomes one. Atari letters are drawn in the middle of their 8 columns, so 40-column text keeps every stroke. A light line two pixels wide that falls across two groups is kept too, so inverse text keeps the gaps between its letters. This is best for text and for games with 160-pixel graphics, which are most of them.
+
+FIT: every 5 pixels become 4, so the 320 columns fill the whole width. It's made for 320-pixel graphics, such as Choplifter, Ultima IV, Lode Runner and the pinball games made with Pinball Construction Set. The column that goes is the one that's missed least, so thin lines, dots and small letters stay whole. In stripes and checks one pixel wide, a line and a gap go together, so the rest stays even. A TV may hide a few pixels at each side.
+
+CLOSE-UP: 256 of the 320 columns, one for one. Every pixel is the Atari's, and you move the view to see the rest. One-pixel stripes and checks can only be exact here, because 256 columns can't show 320.
+
+AUTO, which each game starts with, shows the fit when at least half the screen is 320-pixel graphics (ANTIC mode F), and the usual picture for the rest. It changes after a second of the new kind of screen.
+
+The 192 lines are shown one for one. When a game's screen sits higher or lower than usual, the picture moves to follow it after half a second.
 
 About a third of Atari games use more than 192 lines, up to 240, and lose a few at the top and bottom. Squeezing the picture shows them all by leaving out a few lines spread over the screen, so small text looks a little rougher. A game with 192 lines or fewer looks the same. Some busy games update the picture less often while it's squeezed. When you move the view it stays there until you go back to the usual view or another program starts. The game sees the fire buttons until you press the number.
 
 Each Atari colour becomes one of the ColecoVision's 15 from the same family, so yellow stays yellow and dark green stays green. Dark shades take the darkest colour of their family, since the ColecoVision has few dark ones, and the palest pinks and blues become white. The ColecoVision allows two colours in each 8-pixel row of a tile, so busy, colourful pictures lose some detail.
 
-POKEY's four sound channels play on the console's three tones and its noise. The three loudest tones play, and noise goes to the noise channel. Sampled sound and speech are silent.
+SAMPLES, which each game starts with, plays all of POKEY: its four channels, each kind of noise and buzz, the 16-bit notes, the filters, and the speech and drums that games play through the volume. The console gets about 5,900 samples a second, so nothing over 2.9 kHz is heard, and it's a little quieter than tones. The samples share the line to the console with the picture, so a busy game shows fewer pictures a second with them. The game keeps its speed.
+
+TONES plays POKEY's channels on the console's three tones and its noise. The three loudest tones play, and noise goes to the noise channel. It's sharper and louder, and the picture moves at its fastest. Notes under 110 Hz go up an octave, and sampled sound and speech are silent.
+
+With either one, the sound may catch for a moment while the FujiNet fetches a disk and saves it to the card.
 
 ## Credits
 
 - atari800, by the atari800 development team, GPL-2.0-or-later: <https://github.com/atari800/atari800>
 - Pico2Atari8, the RP2350 version of atari800 this plugin started from, by alijani1, GPL-3.0: <https://github.com/alijani1/Pico2Atari8>
 - AltirraOS and Altirra BASIC, by Avery Lee, free to copy with their notice: <https://www.virtualdub.org/altirra.html>
+- POKEY as samples was checked against MAME's POKEY (lib/pokey), by Brad Oliver, Eric Smith and Juergen Buchmueller, BSD 3-Clause: <https://github.com/mamedev/mame>
 - The picture encoder (lib/nescv), from the NES plugin by the Parrot Cart contributors, LGPL-2.1: <https://github.com/plasticbugs/parrot-plugin-nes>
 - FujiNet, by the FujiNet project, GPL-3.0. The FujiNet device follows its firmware and CONFIG: <https://github.com/FujiNetWIFI/fujinet-firmware>, <https://github.com/FujiNetWIFI/fujinet-config>
 - Parrot Cart plugin template and SDK, by the Parrot Cart contributors, MIT: <https://github.com/plasticbugs/parrot-plugin-template>
@@ -160,13 +186,14 @@ cmake -B build -G Ninja \
 ninja -C build
 ```
 
-- `test/run.sh atari8 atari8-open atari8-usb atari8-5200 atari8-view` tries it on a model of the console (docs/testing.md)
+- `test/run.sh atari8 atari8-open atari8-usb atari8-5200 atari8-view atari8-samples atari8-settings` tries it on a model of the console (docs/testing.md)
+- `test/run.sh atari8-pokey` checks the samples against MAME's POKEY and the tones' pitches
 - `test/run.sh atari8-fujinet atari8-fujinet-serial atari8-fujinet-host atari8-fujinet-plain atari8-fujinet-old` tries the FujiNet with the Wi-Fi adapter's model (test/wifi), and `A8_FUJINET_CONFIG=autorun.atr test/run.sh atari8-fujinet-config atari8-fujinet-wifi` with FujiNet's CONFIG, the second with an adapter plugged in late and one slow to join its network
 - `test/run.sh atari8-fujinet-stream atari8-fujinet-stream-serial` tries the netstream with a test program and an echo server, and `A8_FUJIBLAST=fujiblst.atr test/run.sh atari8-fujinet-blast` FujiNet's FujiBlast with a stand-in server (`test/fujiblast.py`) on this computer
 - `test/run.sh atari8-fujinet-mount` starts a game from a lobby-like program on a poor network, as FujiNet's lobby does. It also has the server stop part of the way, the adapter unplugged, a line too slow for the disk, and the card stopping part of the way through a copy. Each must end with an error before the program stops waiting. It checks that the lobby boots again after a failed mount, and that a game that's an .xex boots. `A8_FUJINET_LOOP=50` adds 50 more starts on worse networks.
 - `A8_FUJINET_LIVE=1 A8_FUJINET_CONFIG=autorun.atr test/run.sh atari8-fujinet-lobby` goes on the internet: FujiNet's lobby from its server, and a game started from it, up to the game's title. It only reads (TNFS reads and HTTP GETs), and the game can't reach its own server. `atari8-fujinet-list` lists tnfs.fujinet.online's ATARI folder in CONFIG, TNFS reads only
 - `-DA8_NET=OFF` builds it without the Wi-Fi adapter
-- `test/bench.sh GAME.xex 900 150` times it on a model of the cart's processor at 150 MHz (tools/armcount), and `SQUEEZE=1` before it with the picture squeezed
+- `test/bench.sh GAME.xex 900 150` times it on a model of the cart's processor at 150 MHz (tools/armcount), with `SQUEEZE=1` before it for the picture squeezed, `TONES=1` for tones, and `PICTURE=2` for the fit or `PICTURE=3` for the close-up
 - `tools/a8palette/build.sh` makes `src/a8palette.h` from atari800's palette code
 - docs/getting-started.md: installing the tools, and using the card
 - docs/simulator.md: playing it in a window, with sound and controls

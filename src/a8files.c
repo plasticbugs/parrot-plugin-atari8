@@ -54,6 +54,9 @@ bool a8_files_get(const char *name, const uint8_t **data, uint32_t *size) {
     return true;
 }
 
+static FILE *buffered;          // the stream with the buffer: the first one open
+static char buffer[64];
+
 FILE *a8_fopen(const char *path, const char *mode) {
     if (!path || !mode || strchr(mode, 'w') || strchr(mode, 'a') || strchr(mode, '+')) return NULL;
     const a8_file_t *f = find(path);
@@ -61,11 +64,24 @@ FILE *a8_fopen(const char *path, const char *mode) {
     FILE *fp = fmemopen((void *)f->data, f->size, "rb");
     // unbuffered: the bytes are in memory already, and a buffer would be 1 KB
     // of the heap for each open file (the FujiNet's drives have up to 8)
-    if (fp) setvbuf(fp, NULL, _IONBF, 0);
+    // but the first one open (the game) has a small one: the core reads an
+    // executable a byte at a time, and each unbuffered byte makes newlib go
+    // through every stream, which took 40 ms of some frames
+    if (fp && !buffered) {
+        buffered = fp;
+        setvbuf(fp, buffer, _IOFBF, sizeof buffer);
+    } else if (fp) {
+        setvbuf(fp, NULL, _IONBF, 0);
+    }
     return fp;
 }
 
-int a8_fclose(FILE *f) { return f ? fclose(f) : 0; }
+int a8_fclose(FILE *f) {
+    if (!f) return 0;
+    const int r = fclose(f);
+    if (f == buffered) buffered = NULL;
+    return r;
+}
 
 // cartridge.c (A8_MAPPED_CARTS): the file's bytes where they are
 const unsigned char *A8_MapFile(const char *filename, int *len) {

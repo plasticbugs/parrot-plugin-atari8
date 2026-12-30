@@ -11,7 +11,12 @@
 //
 // After the passes it was asked for (bench_lists, 4 bytes), it reports in
 // lists that spin: the Atari's frames, the pictures and the TV's frames
-// (from pass BENCH_FROM), then the emulator's deepest stack.
+// (from pass BENCH_FROM), then the emulator's deepest stack, malloc's heap
+// and the lists with samples that came late.
+//
+// BENCH_TONES: the sound as tones. BENCH_BUSY_US: time taken from each pass,
+// as the FujiNet's work takes it. BENCH_PICTURE: a8video.h's A8V_FIT or
+// A8V_CLOSE.
 #include <stdint.h>
 #include <string.h>
 
@@ -22,11 +27,11 @@
 #include "akey.h"
 #include "atari.h"
 #include "gtia.h"
-#include "pokey.h"
 
 #include "a8files.h"
 #include "a8plat.h"
-#include "a8sound.h"
+#include "a8pcm.h"
+#include "a8play.h"
 #include "a8video.h"
 
 uint8_t bench_size[4];
@@ -94,23 +99,40 @@ int main(void) {
     if (size) a8_files_add("/GAME", CVPSRAM_CACHED, size);
     a8_spare = CVPSRAM_CACHED + (6u << 20);
     a8_roms_place(CVPSRAM_CACHED + (6u << 20) + 0x60000);     // (main.c's ROMS_AT)
-    if (!a8_start(A8_MACHINE_XL, size != 0, size == 0)) for (;;) bench_mark();
+    #ifdef BENCH_5200
+    const int machine = A8_MACHINE_5200;
+#else
+    const int machine = A8_MACHINE_XL;
+#endif
+    if (!a8_start(machine, size != 0, size == 0)) for (;;) bench_mark();
     a8v_init();
-    a8snd_init();
+    a8play_init();
+#ifdef BENCH_TONES
+    a8play_set(false);
+#endif
+#ifdef BENCH_PICTURE
+    a8v_set_choice(BENCH_PICTURE);
+#endif
     // main.c's loop, with the TV's frames kept from the cycles each pass
     // takes (BENCH_MHZ's): a pass starts at a TV frame, or at once if one
     // began while the last pass ran, and after a pass that let 2 or more go
-    // by it runs one Atari frame more, without a picture.
+    // by it runs one Atari frame more, without a picture. With samples a list
+    // is made as soon as the one before it is taken, which is when the one
+    // before that ends: it's late if it's not ready then.
+    uint64_t start = 0;                 // when the last list handed over starts
+    uint32_t late = 0;
+    bool behind = false;
     const uint64_t tv_cycles = 2516000ull * BENCH_MHZ / 150;
+    const uint64_t b2b_cycles = tv_cycles * ARC_PCM_PERIOD_T / 59736;
     uint64_t now = 0, index = 0;
     uint32_t seen = 0, frames = 0, pictures = 0, tv0 = 0;
-    uint8_t psg[A8SND_MAX];
     for (uint32_t pass = 1; pass <= lists; pass++) {
+        const bool b2b = a8play_b2b();
         uint32_t tv = (uint32_t)(now / tv_cycles);
-        if (tv == seen) now = (uint64_t)++tv * tv_cycles;       // wait for the next
+        if (!b2b && tv == seen) now = (uint64_t)++tv * tv_cycles;       // wait for the next
         const uint32_t passed = tv - seen;
         seen = tv;
-        if (pass == BENCH_FROM) frames = pictures = 0, tv0 = tv;
+        if (pass == BENCH_FROM) frames = pictures = late = 0, tv0 = tv;
 #ifdef BENCH_SQUEEZE
         if (pass == BENCH_FROM / 2) a8v_view(A8V_SQUEEZE);
 #endif
@@ -119,19 +141,32 @@ int main(void) {
         a8_input.key = AKEY_NONE;
         const uint32_t t = tv % 600;
         a8_input.start = t >= 240 && t < 246;
+        if (machine == A8_MACHINE_5200 && t >= 240 && t < 246) a8_input.key = AKEY_5200_START;
         static const uint8_t DIRS[4] = {A8_LEFT, A8_UP, A8_RIGHT, A8_DOWN};
         a8_input.stick[0] = DIRS[(tv / 40) % 4];
         a8_input.trig[0] = (tv / 8) % 3 == 0;
-        for (int f = passed >= 2 ? 2 : 1; f > 0; f--) {
-            a8v_frame_start(f == 1 && a8v_wants());
+        const int n = !b2b && passed >= 2 ? 2 : 1;
+        for (int f = 0; f < n || (b2b && f < 3 && a8play_short()); f++) {
+            a8v_frame_start(f == n - 1 && !(b2b && (behind || a8play_two())) && a8v_wants());
             a8_frame(true);
             if (a8v_frame_end(index + 1, GTIA_COLBK)) index++, pictures++;
             if (a8_crashed) a8_handle_crash(size != 0);
             frames++;
         }
-        const int n = a8snd_psg(POKEY_AUDF, POKEY_AUDC, POKEY_AUDCTL[0], psg);
-        a8v_list(psg, n, list);
+        a8play_list(list);
         now += bench_cycles() - c0;
+#ifdef BENCH_BUSY_US
+        now += (uint64_t)BENCH_BUSY_US * BENCH_MHZ;
+#endif
+        if (a8play_b2b()) {
+            behind = now > start + (b2b ? 0 : tv_cycles);       // the console was waiting for it (main.c)
+            if (now < start) now = start;
+            const uint64_t end = start + (b2b ? b2b_cycles : tv_cycles);
+            if (b2b && now > end) late++;
+            start = now > end ? now : end;
+        } else {
+            start = now;
+        }
         bench_mark();
     }
     // the report, as lists that spin: 10,000 times, then once for each Atari
@@ -146,13 +181,13 @@ int main(void) {
             break;
         }
     bench_mark();
-    const uint32_t report[6] = {10000, frames, pictures, tvs, used, heap_used};
-    for (int i = 0; i < 6; i++) {
+    const uint32_t report[7] = {10000, frames, pictures, tvs, used, heap_used, late * 100};
+    for (int i = 0; i < 7; i++) {
         spin(report[i]);
         bench_mark();
     }
 #else
-    printf("%u Atari frames, %u pictures in %u TV frames\n", (unsigned)frames, (unsigned)pictures, (unsigned)tvs);
+    printf("%u Atari frames, %u pictures in %u TV frames, %u late\n", (unsigned)frames, (unsigned)pictures, (unsigned)tvs, (unsigned)late);
 #endif
     for (;;) bench_mark();
 }

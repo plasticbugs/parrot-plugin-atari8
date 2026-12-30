@@ -120,6 +120,7 @@ log_check() (
     log=$1; shift
     ok=0
     for want in "$@"; do
+        [ -n "${A8_SAMPLES:-}" ] && case $want in *psg*) continue ;; esac
         case $want in
         !*) ! grep -Eq -- "${want#!}" "$log" ||
                 { echo "  FAIL: $log has: ${want#!}"; grep -E -- "${want#!}" "$log" | head -3 | sed 's/^/    /'; ok=1; } ;;
@@ -279,10 +280,20 @@ a8core() {
             *) printf -- '--vendor\n../%s\n' "${f#"$kit"/}" ;;
         esac
     done
-    printf -- '--include\n../vendor/atari800/src\n--define\nHAVE_CONFIG_H\n--define\nNESCV_FAST_KEYS\n--define\nNESCV_MEMO_BITS=10\n'
+    printf -- '--include\n../vendor/atari800/src\n--define\nHAVE_CONFIG_H\n--define\nNESCV_FAST_KEYS\n--define\nNESCV_MEMO_BITS=9\n--define\nNESCV_PCM\n--define\nNESCV_BESIDE\n'
     printf -- '--define\nFSRO_WSCRATCH\n'
 }
 a8opts=$(a8core)
+# The sound is tones here (src/main.c), for the psg patterns below; atari8-samples unsets it.
+# With A8_SAMPLES=1 it's samples in all of them, for the FujiNet's, and log_check skips the psg patterns.
+[ -n "${A8_SAMPLES:-}" ] || export A8_TONES=1
+# POKEY as samples against lib/pokey, which is MAME's, and the tones' pitches
+if wanted atari8-pokey; then
+    echo atari8-pokey
+    ${CC:-cc} -std=gnu11 -O2 -w -DHAVE_CONFIG_H -I"$kit/vendor/atari800/src" -I"$kit/src" -I"$kit/lib" -I"$kit/sdk/firmware/revc/sdk" \
+        "$kit/test/pcm_test.c" "$kit/lib/arcade/arcdac.c" "$kit/lib/arcade/arclist.c" -lm -o "$out/pcm_test" && "$out/pcm_test" || status=1
+    ${CC:-cc} -O2 -Wall -Wextra -I"$kit/lib" -I"$kit/src" "$kit/test/tones_test.c" -lm -o "$out/tones_test" && "$out/tones_test" || status=1
+fi
 # Started from the Plugins page: Altirra BASIC, with no card
 if wanted atari8; then
     # shellcheck disable=SC2086
@@ -369,6 +380,39 @@ card_file() (
         MTOOLS_SKIP_CHECK=1 mtype -i "$img@@$(part_offset "$img")" "::$2" 2>/dev/null || true
     fi
 )
+# Its sound as samples, from the start (no choice on the card), in lists back to back
+if wanted atari8-samples; then
+    python3 -I "$kit/test/a8test.py" "$out/a8test.xex"
+    card "MS-DOS FAT32:MBRSPUD:fat32" "$out/a8test.xex=/ATARI8/TEST.XEX"
+    unset A8_TONES
+    # shellcheck disable=SC2086
+    PC_CARD=$out/card-fat32.cdr PC_OPEN="/ATARI8/TEST.XEX" PC_END=4000 PC_BACK_TO_BACK=1 \
+        PC_SCRIPT="1500:key=1 1900:key= 2500:joy=fire 2900:joy= 3300:joy=right" \
+        run atari8-samples "$kit/src" $a8opts 'note "TEST.XEX XL (59|60|61)/s .*p S"' '!crashed' 'back to the menu'
+    export A8_TONES=1
+fi
+# The game's choices: both fires with 7 (tones) and with 4 twice (the usual picture for good).
+# They're in /ATARI8/SETTINGS.SAV, and the next start has them.
+if wanted atari8-settings; then
+    python3 -I "$kit/test/a8test.py" "$out/a8test.xex"
+    card "MS-DOS FAT32:MBRSPUD:fat32" "$out/a8test.xex=/ATARI8/TEST.XEX"
+    unset A8_TONES
+    # shellcheck disable=SC2086
+    PC_CARD=$out/card-fat32.cdr PC_OPEN="/ATARI8/TEST.XEX" PC_END=7000 PC_BACK_TO_BACK=1 \
+        PC_SCRIPT="1500:joy=fire+fire2 1700:key=7 1900:key= 2100:joy= 3500:joy=fire+fire2 3700:key=4 3900:key= 4100:joy=" \
+        run atari8-settings "$kit/src" $a8opts 'note "TEST.XEX XL [0-9]*/s [0-9]*p S"' 'note "TEST.XEX XL [0-9]*/s [0-9]*p"' 'back to the menu'
+    card_file fat32 /ATARI8/SETTINGS.SAV > "$out/settings.sav"
+    python3 -I -c '
+import struct, sys
+d = open(sys.argv[1], "rb").read()
+sets = [struct.unpack_from("<Q", d, s + 16)[0] & 7 for s in range(0, len(d), 512) if d[s:s + 8] == b"A8SETS01"]
+if len(d) != 8192 or 5 not in sets: sys.exit("  FAIL: SETTINGS.SAV: %d bytes, choices %s" % (len(d), sets))
+print("  SETTINGS.SAV has the choices")' "$out/settings.sav" || status=1
+    # shellcheck disable=SC2086
+    PC_CARD=$out/card-fat32.cdr PC_OPEN="/ATARI8/TEST.XEX" PC_END=3000 \
+        run atari8-settings2 "$kit/src" $a8opts 'note "TEST.XEX XL' '!p S"' 'psg 80 10 91' 'back to the menu'
+    export A8_TONES=1
+fi
 # The FujiNet's network on this computer: the Wi-Fi adapter's model
 # (test/wifi, its network ParrotNet saved, so it joins at once), with a TCP
 # echo server and a TNFS server (test/wifi/tnfsserv.py, serving

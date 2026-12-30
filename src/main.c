@@ -6,8 +6,9 @@
 // the RP2350, with AltirraOS and Altirra BASIC built in. Each TV frame the
 // plugin runs one frame of the Atari (both are 59.92 a second), with the
 // controllers read just before it. ANTIC hands each line to a8video.c as
-// it draws it, and after the frame a8sound.c reads POKEY's registers; the
-// two make the frame's list for the console.
+// it draws it, and each write to POKEY goes to a8pcm.c, which makes samples
+// of its sound. The two make the console's lists (a8play.c), which a8sound.c
+// gives tones instead when the player has chosen them.
 //
 // The game is the file the menu opened the plugin with, read into the
 // PSRAM at the start: an executable (.xex .com .exe), a disk (.atr .xfd) or
@@ -42,14 +43,15 @@
 #include "config.h"
 #include "atari.h"
 #include "gtia.h"
-#include "pokey.h"
 
 #include "a8files.h"
 #include "a8fuji.h"
 #include "a8input.h"
 #include "a8plat.h"
-#include "a8sound.h"
+#include "a8play.h"
+#include "a8set.h"
 #include "a8video.h"
+#include "arcade/arcrun.h"
 
 #define NAME "Atari 8-bit"
 
@@ -105,10 +107,11 @@ static uint8_t sector[512];
 #define ROMS_AT     (SPARE_AT + 0x60000u)
 #define WSCRATCH_AT (SPARE_AT + 0x70000u)
 #define FN_AT       (SPARE_AT + 0x80000u)
+#define SET_AT      (FN_AT - A8SET_ROOM)        // (a8set.c's)
 #define FN_MAX      (0x800000u - FN_AT)
 _Static_assert(A8_SPARE_SIZE <= ROMS_AT - SPARE_AT, "a8_spare ends before the built-in ROMs");
 _Static_assert(ROMS_AT + A8_ROMS_SIZE <= WSCRATCH_AT, "the built-in ROMs end before the writer's scratch");
-_Static_assert(WSCRATCH_AT + FS_WSCRATCH <= FN_AT, "the writer's scratch ends before the FujiNet's state");
+_Static_assert(WSCRATCH_AT + FS_WSCRATCH <= SET_AT, "the writer's scratch ends before the settings' room");
 static uint32_t psram_used;
 
 // the file open on fs (fs_open), into the PSRAM; NULL if it won't fit or a read fails
@@ -239,28 +242,75 @@ static void emu_frame(void) { a8_frame(true); }
 static bool again;
 static void emu_crash(void) { again = a8_handle_crash(game != NULL); }
 
-// ---- the list for each TV frame ----------------------------------------------------
+// ---- the lists -----------------------------------------------------------------------
 static uint8_t list[NESCV_LIST_MAX];
 static size_t len;
-static uint8_t psg[A8SND_MAX];
-static int npsg;
+static arc_late_t late;             // lists with samples the console ran again
+static uint32_t late_was;           // of them, the ones counted
 
-static void silence(void) {
-    static const uint8_t OFF[] = {0x9F, 0xBF, 0xDF, 0xFF};
-    memcpy(psg, OFF, sizeof OFF);
-    npsg = sizeof OFF;
+// ---- the game's choices: samples or tones, and the picture (a8set.c) ----------------
+static bool save_owed;
+
+static void settings_load(void) {
+    unsigned set = 0;
+    const cvl_t *b = cvf_launch();
+    if (mounted) set = a8set_load(fs, CVPSRAM_CACHED + SET_AT, b ? b->path : "", game_size);
+#if !(defined(PICO_ON_DEVICE) && PICO_ON_DEVICE)
+    if (getenv("A8_TONES")) set |= A8SET_TONES;         // (the Mac's tests)
+#endif
+    a8play_set(!(set & A8SET_TONES));
+    a8v_set_choice((int)(set & A8SET_PICTURE));
+}
+
+static bool read_and_serve(uint32_t lba, uint8_t *buf) {
+    cvf_task(time_us_32());
+    return cvsd_read(lba, buf);
+}
+
+// Each frame: a choice made with the keys, and its save. The card takes the
+// time of a few lists, so the sound goes down first (a8play_hush), and it
+// waits for the FujiNet, which has the card while it's busy.
+static void settings_frame(void) {
+    if (a8in_take_sound()) {
+        a8play_set(!a8play_samples());
+        a8v_say(a8play_samples() ? "SAMPLES" : "TONES");
+        save_owed = true;
+    }
+    if (a8v_take_picture()) save_owed = true;
+    if (!save_owed) return;
+    if (!mounted) {
+        save_owed = false;
+        return;
+    }
+    if (a8fuji_busy()) {
+        a8play_hush(false);
+        return;
+    }
+    if (!a8play_hush(true)) return;
+    const cvl_t *b = cvf_launch();
+    const fs_read_fn rd = fs->read;
+    fs->read = read_and_serve;
+    fs_set_writer(fs, cvsd_write);
+    a8set_save(fs, CVPSRAM_CACHED + SET_AT, b ? b->path : "", game_size,
+               (a8play_samples() ? 0 : A8SET_TONES) | (unsigned)a8v_choice());
+    fs->read = rd;
+    save_owed = false;
+    a8play_hush(false);
 }
 
 // ---- the note: how it's going, on the menu's bottom line when RESET goes back ------
-// "Pac-Man.xex XL 60/s 31p": the Atari's frames a second, and the pictures
-// the TV got a second (30 or more is smooth)
-static unsigned per_second = 60, pictures_second = 60;
+// "Pac-Man.xex XL 60/s 31p S": the Atari's frames a second, the pictures
+// the TV got a second (30 or more is smooth), S for sound as samples, and
+// how many of their lists came late, if any did (" 2L": heard as a stutter)
+static unsigned per_second = 60, pictures_second = 60, lates;
 
 static void note_status(void) {
     const char *m = a8_machine() == A8_MACHINE_5200 ? "5200" : a8_machine() == A8_MACHINE_800 ? "800"
                   : a8_ram_kb >= 128 ? "XE" : "XL";
-    if (game) say("%.14s %s %u/s %up", game_name, m, per_second, pictures_second);
-    else say("Atari BASIC %s %u/s %up", m, per_second, pictures_second);
+    char end[8] = "";
+    if (lates) snprintf(end, sizeof end, " %uL", lates < 9999 ? lates : 9999);
+    say("%.*s %s %u/s %up%s%s", lates ? 9 : 14, game ? game_name : "Atari BASIC", m, per_second, pictures_second,
+        a8play_samples() ? " S" : "", end);
 }
 
 int main(void) {
@@ -299,16 +349,17 @@ int main(void) {
         ok = started;
     }
     a8v_init();
-    a8snd_init();
+    a8play_init();
+    if (ok) settings_load();
+    else a8play_hush(true);
     if (ok) note_status();
     cvusb_start();
-    silence();
 
 #if !(defined(PICO_ON_DEVICE) && PICO_ON_DEVICE)
     spare = !getenv("A8_NOSPARE");
 #endif
-    bool pending = false, fuji_turn = false;
-    uint32_t seen = cvf_frames(), second_start = seen, frames = 0, pictures = 0;
+    bool pending = false, fuji_turn = false, tried = false, behind = false;
+    uint32_t seen = cvf_frames(), second_start = time_us_32(), frames = 0, pictures = 0;
     uint64_t index = 0;
     for (;;) {
         cvf_task(time_us_32());
@@ -320,17 +371,25 @@ int main(void) {
         cvkey_t k;
         while (cvusb_key(&k)) a8in_key(&k);
         // never drop a list: the encoder counts on each one it made
-        if (pending && cvf_publish(list, len)) pending = false;
-        if (pending) continue;
+        if (pending && cvf_publish(list, len)) {
+            pending = false;
+            behind = !tried;        // the console was waiting for it
+            if (a8play_b2b()) arc_late_published(&late);
+        }
+        tried = true;
+        // With samples the lists run back to back, so the next is made at
+        // once, and waits for the one before it to start: that's the time in
+        // hand. With tones, a list for each TV frame, made as it starts.
         const uint32_t tv = cvf_frames();
-        if (tv == seen) {
-            if (ok && spare && a8fuji_busy()) {     // the FujiNet's card and network work, until the next frame
-                fuji_run(3000);
+        if (pending || (!a8play_b2b() && tv == seen)) {
+            if (ok && spare && a8fuji_busy()) {     // the FujiNet's card and network work, until then
+                fuji_run(a8play_b2b() ? 2000 : 3000);
                 fuji_turn = true;
             }
             continue;
         }
         const uint32_t passed = tv - seen;              // TV frames since the last pass: 2 or more, it was slow
+        const bool b2b = a8play_b2b();
         seen = tv;
         if (ok && !fuji_turn && a8fuji_busy()) fuji_run(FUJI_TURN_US);
         fuji_turn = false;
@@ -340,11 +399,16 @@ int main(void) {
             cvf_input(&joy[0], &fire[0], &key[0]);
             cvf_input2(&joy[1], &fire[1], &key[1]);
             a8in_frame(joy, fire, key);
+            settings_frame();
             // The game keeps its speed: after a slow pass (a busy picture),
             // one frame more, without a picture, so the Atari still gets 60 a
-            // second and only the pictures are fewer.
-            for (int f = passed >= 2 ? 2 : 1; f > 0 && ok; f--) {
-                const bool picture = f == 1 && a8v_wants();
+            // second and only the pictures are fewer. With samples, as many
+            // as the list's sound takes (a list is a little longer than a
+            // frame: two in one of about 75). There's no picture in that one, or
+            // when the last list was only just in time.
+            const int n = !b2b && passed >= 2 ? 2 : 1;
+            for (int f = 0; ok && (f < n || (b2b && f < 3 && a8play_short())); f++) {
+                const bool picture = f == n - 1 && !(b2b && (behind || a8play_two())) && a8v_wants();
                 a8v_frame_start(picture);
                 on_emu_stack(emu_frame);
                 if (a8v_frame_end(index + 1, GTIA_COLBK)) {
@@ -357,21 +421,28 @@ int main(void) {
                     if (!again) {
                         say("6502 crashed at %04X", pc);
                         ok = false;
-                        silence();
+                        a8play_hush(true);
                     }
                 }
                 frames++;
             }
-            if (ok) npsg = a8snd_psg(POKEY_AUDF, POKEY_AUDC, POKEY_AUDCTL[0], psg);
         }
-        len = a8v_list(psg, npsg, list);
+        len = a8play_list(list);
         pending = true;
+        tried = false;
+        if (!b2b && a8play_b2b()) arc_late_start(&late, cvf_frames(), cvf_waiting()), late_was = 0;
 
-        if (seen - second_start >= 60) {            // the Atari's frames and the pictures in the last 60 TV frames
+        const uint32_t now = time_us_32();
+        if (now - second_start >= 1000000) {        // the Atari's frames and the pictures in the last second
             per_second = frames;
             pictures_second = pictures;
             frames = pictures = 0;
-            second_start = seen;
+            second_start = now;
+            if (a8play_b2b()) {
+                const uint32_t l = arc_late(&late, cvf_frames(), cvf_waiting());
+                lates += l - late_was;
+                late_was = l;
+            }
             if (ok) note_status();
         }
     }

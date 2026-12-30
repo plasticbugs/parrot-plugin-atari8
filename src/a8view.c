@@ -19,6 +19,11 @@ static enum { AUTO, SQUEEZED, MOVED } view;
 static int top = A8V_TOP;       // the first line shown, in the automatic view
 static int moved_top;           // and in the moved one
 static int sq_top, sq_n = 192;  // squeezed: the lines shown (at 192, the automatic view's)
+static int choice;              // A8V_BY_ITSELF, A8V_USUAL, A8V_FIT or A8V_CLOSE
+static bool graphics;           // by itself: the screen is 320-pixel graphics,
+static int other;               // and the frames in a row it hasn't agreed
+static bool picture_new;
+static int left = 32;           // the close-up's first pixel: the middle 256
 static int moving;              // frames the playfield has been out of view
 
 void a8v_lines(int *first, int *n) {
@@ -101,16 +106,52 @@ void a8v_view(int key) {
     } else if (key == A8V_SQUEEZE && view != SQUEEZED) {
         view = SQUEEZED;
         if (last_hi >= 0) fit_to(last_lo, last_hi);         // what's on the screen now
+    } else if (key == A8V_PICTURE) {
+        static const char *const NAME[4] = {"AUTO", "USUAL", "FIT", "CLOSE-UP"};
+        choice = (choice + 1) & 3;
+        picture_new = true;
+        a8v_say(NAME[choice]);
+    } else if (key == A8V_LEFT || key == A8V_RIGHT) {
+        left += key == A8V_LEFT ? -16 : 16;
+        if (left < 0) left = 0;
+        if (left > 64) left = 64;
     } else {
         view = AUTO;
+        left = 32;
     }
+}
+
+int a8v_picture(void) { return choice ? choice : graphics ? A8V_FIT : A8V_USUAL; }
+int a8v_choice(void) { return choice; }
+void a8v_set_choice(int p) { choice = p & 3; }
+int a8v_left(void) { return left; }
+bool a8v_take_picture(void) {
+    const bool n = picture_new;
+    picture_new = false;
+    return n;
 }
 
 void a8v_new_program(void) {
     if (view == MOVED) view = AUTO;
 }
 
-void a8v_follow(int first_pf, int last_pf) {
+// The picture by itself: the fit when half the screen or more is 320-pixel
+// graphics, and the usual for text and 160-pixel graphics. It changes only
+// after a second of frames in a row that say so (a blank one says nothing),
+// so a game that goes between the two quickly stays as it is.
+#define SETTLED 60
+static void settle(int lines, int hires) {
+    if (lines < 48) return;
+    if ((2 * hires >= lines) == graphics) {
+        other = 0;
+    } else if (++other >= SETTLED) {
+        graphics = !graphics;
+        other = 0;
+    }
+}
+
+void a8v_follow(int first_pf, int last_pf, int hires) {
+    settle(first_pf < 0 ? 0 : last_pf - first_pf + 1, hires);
     follow(first_pf, last_pf);
     fit(first_pf, last_pf);
 }
